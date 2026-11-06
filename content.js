@@ -881,7 +881,7 @@
       chrome.storage.local.remove(['fb_captured_messages_v1', 'fb_unsent_messages_v1']);
 
       chrome.storage.local.get(
-        [STORAGE_KEY_MESSAGES, STORAGE_KEY_UNSENT, STORAGE_KEY_CLEANED_FLAG, STORAGE_KEY_TOAST_ENABLED],
+        [STORAGE_KEY_MESSAGES, STORAGE_KEY_UNSENT, STORAGE_KEY_CLEANED_FLAG, STORAGE_KEY_TOAST_ENABLED, 'fb_repair_done_v1'],
         (res) => {
           if (!isExtensionContextValid() || !res) return;
           isToastEnabled = res[STORAGE_KEY_TOAST_ENABLED] !== false;
@@ -1053,8 +1053,9 @@
                 }
               }
             }
-            if (repairPollutedIdsAndAvatarsInLists()) {
-              needsResave = true;
+            if (!res['fb_repair_done_v1']) {
+              if (repairPollutedIdsAndAvatarsInLists()) needsResave = true;
+              chrome.storage.local.set({ fb_repair_done_v1: true });
             }
             dlog('STORAGE-LOADED', '#00cec9', {
               capturedCount: recentMessagesList.length,
