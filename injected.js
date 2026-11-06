@@ -453,6 +453,8 @@
     }
     return str;
   }
+  try { window.unvaultString = unvaultString; } catch (_) {}
+  try { globalThis.unvaultString = unvaultString; } catch (_) {}
 
   function isUnsendNoticeText(str) {
     if (!str || typeof str !== 'string') return false;

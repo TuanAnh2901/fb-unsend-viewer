@@ -5,7 +5,13 @@
  */
 (function () {
   function _unvault(str) {
-    if (typeof unvaultString === 'function') return unvaultString(str);
+    const fn =
+      (typeof unvaultString === 'function' && unvaultString) ||
+      (typeof globalThis !== 'undefined' && typeof globalThis.unvaultString === 'function' && globalThis.unvaultString) ||
+      (typeof window !== 'undefined' && typeof window.unvaultString === 'function' && window.unvaultString);
+    if (typeof fn === 'function') {
+      try { return fn(str); } catch (_) { return str; }
+    }
     return str;
   }
 

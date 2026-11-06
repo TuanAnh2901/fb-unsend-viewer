@@ -758,6 +758,15 @@ async function uploadDrive(blob, name, cfg) {
   if (!resp.ok) throw new Error('Drive HTTP ' + resp.status + ' ' + (await resp.text()).slice(0, 200));
 }
 
+// Seam upload: mỗi đích là một adapter (label/origin/available/put).
+// Thêm đích mới = thêm một entry, không sửa dispatch.
+const UPLOADERS = [
+  { key: 'telegram', label: 'Telegram', origin: 'api.telegram.org', available: (up) => !!(up.telegram && up.telegram.botToken && up.telegram.chatId), put: (blob, name, up) => uploadTelegram(blob, name, up.telegram) },
+  { key: 'github', label: 'GitHub', origin: 'api.github.com', available: (up) => !!(up.github && up.github.token && up.github.repo), put: (blob, name, up) => uploadGithub(blob, name, up.github) },
+  { key: 'webdav', label: 'WebDAV', origin: (up) => { try { return new URL(up.webdav.url).origin; } catch (_) { return String(up.webdav.url || '').slice(0, 60); } }, available: (up) => !!(up.webdav && up.webdav.url), put: (blob, name, up) => uploadWebdav(blob, name, up.webdav) },
+  { key: 'gdrive', label: 'Drive', origin: 'www.googleapis.com', available: (up) => !!(up.gdrive && up.gdrive.token), put: (blob, name, up) => uploadDrive(blob, name, up.gdrive) }
+];
+
 async function deliver(blob, name, settings) {
   const mode = settings.export.downloadMode;
   if (mode === 'downloads') await saveDownloads(blob, name, settings);
@@ -765,10 +774,9 @@ async function deliver(blob, name, settings) {
 
   if (!settings.upload.enabled) return;
   const up = settings.upload;
-  if (up.telegram.botToken && up.telegram.chatId) await uploadTelegram(blob, name, up.telegram);
-  if (up.github.token && up.github.repo) await uploadGithub(blob, name, up.github);
-  if (up.webdav.url) await uploadWebdav(blob, name, up.webdav);
-  if (up.gdrive.token) await uploadDrive(blob, name, up.gdrive);
+  for (const u of UPLOADERS) {
+    if (u.available(up)) await u.put(blob, name, up);
+  }
 }
 
 async function markExported(ids, batchId) {
@@ -1023,7 +1031,7 @@ async function telegramInstant(record, tg) {
   lines.push(`<i>${escapeTelegramHtml(time)}</i>`);
   await telegramApi(tg, 'sendMessage', {
     chat_id: tg.chatId,
-    text: lines.join('\\n'),
+    text: lines.join('\n'),
     parse_mode: 'HTML'
   });
 

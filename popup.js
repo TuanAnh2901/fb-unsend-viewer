@@ -1436,7 +1436,7 @@ function bindEvents() {
           const ts = new Date(getRecordTime(item)).toLocaleString('vi-VN');
           return `[${ts}] ${who}: ${t}`;
         })
-        .join('\\n');
+        .join('\n');
       navigator.clipboard.writeText(text).then(function () {
         showStatus('Đã sao chép ' + visibleItems.length + ' tin');
       });
