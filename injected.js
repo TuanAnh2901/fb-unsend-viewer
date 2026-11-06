@@ -488,55 +488,7 @@
     return SYSTEM_NOTICE_PATTERNS.some((regex) => regex.test(realStr));
   }
 
-  function isDashMpdXmlString(str) {
-    if (!str || typeof str !== 'string') return false;
-    const trimmed = unvaultString(str).trim();
-    return (
-      /^<\?xml\b/i.test(trimmed) ||
-      /^<MPD\b/i.test(trimmed) ||
-      trimmed.includes('urn:mpeg:dash:schema:mpd')
-    );
-  }
-
-  function extractDashMpdVideoUrl(str) {
-    if (!str || typeof str !== 'string') return null;
-    const trimmed = unvaultString(str).trim();
-    if (!isDashMpdXmlString(trimmed) || !trimmed.includes('<BaseURL>')) return null;
-
-    let bestVideoUrl = null;
-    let bestBandwidth = -1;
-    let fallbackUrl = null;
-
-    const repRegex = /<Representation\b([^>]*)>[\s\S]*?<BaseURL>([\s\S]*?)<\/BaseURL>/gi;
-    let match;
-    while ((match = repRegex.exec(trimmed)) !== null) {
-      const attrs = match[1] || '';
-      const rawUrl = (match[2] || '').trim().replace(/&amp;/g, '&');
-      if (!/^https?:\/\//i.test(rawUrl)) continue;
-      if (!fallbackUrl) fallbackUrl = rawUrl;
-
-      const isAudio = /mimeType=["']audio\//i.test(attrs);
-      const isVideo = /mimeType=["']video\//i.test(attrs) || !isAudio;
-      if (isVideo) {
-        const bwMatch = attrs.match(/bandwidth=["'](\d+)["']/i);
-        const bw = bwMatch ? parseInt(bwMatch[1], 10) : 0;
-        if (bw >= bestBandwidth) {
-          bestBandwidth = bw;
-          bestVideoUrl = rawUrl;
-        }
-      }
-    }
-
-    if (bestVideoUrl) return bestVideoUrl;
-    if (fallbackUrl) return fallbackUrl;
-
-    const baseMatch = trimmed.match(/<BaseURL>([\s\S]*?)<\/BaseURL>/i);
-    if (baseMatch && baseMatch[1]) {
-      const url = baseMatch[1].trim().replace(/&amp;/g, '&');
-      if (/^https?:\/\//i.test(url)) return url;
-    }
-    return null;
-  }
+  // isDashMpdXmlString / extractDashMpdVideoUrl → dash-utils.js (shared)
 
   function isTechnicalString(str) {
     if (!str || typeof str !== 'string') return true;

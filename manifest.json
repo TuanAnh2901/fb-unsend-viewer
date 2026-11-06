@@ -53,6 +53,7 @@
         "*://*.facebook.com/*"
       ],
       "js": [
+        "dash-utils.js",
         "injected.js"
       ],
       "run_at": "document_start",
@@ -63,6 +64,7 @@
         "*://*.facebook.com/*"
       ],
       "js": [
+        "dash-utils.js",
         "content.js"
       ],
       "css": [
