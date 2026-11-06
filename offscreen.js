@@ -947,6 +947,113 @@ async function jobTestUpload() {
   return { ok: true, sent, detail };
 }
 
+/* ------------------------------------------------------- telegram instant */
+// Transport Telegram cho tin gỡ tức thì (text + từng media). Gom về offscreen
+// để background chỉ orchestrate; tránh trùng implementation với uploadTelegram.
+
+function escapeTelegramHtml(text) {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function instantMediaKind(url, mime) {
+  const m = String(mime || '').toLowerCase();
+  if (m.startsWith('image/')) return 'photo';
+  if (m.startsWith('video/')) return 'video';
+  if (m.startsWith('audio/')) return 'audio';
+  const clean = String(url || '').split('?')[0].toLowerCase();
+  if (/\.(jpg|jpeg|png|gif|bmp)$/.test(clean)) return 'photo';
+  if (/\.webp$/.test(clean)) return 'photo';
+  if (/\.(mp4|mov|webm)$/.test(clean)) return 'video';
+  if (/\.(mp3|m4a|ogg|opus|wav)$/.test(clean)) return 'audio';
+  return 'document';
+}
+
+function dataUrlToUploadBlob(url) {
+  const comma = url.indexOf(',');
+  const meta = /data:([^;,]+)/.exec(url.slice(0, comma));
+  const mime = meta ? meta[1] : 'application/octet-stream';
+  if (/;base64/i.test(url.slice(0, comma))) {
+    const bin = atob(url.slice(comma + 1));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return { blob: new Blob([bytes], { type: mime }), mime };
+  }
+  return { blob: new Blob([decodeURIComponent(url.slice(comma + 1))], { type: mime }), mime };
+}
+
+async function telegramApi(tg, method, body, isForm) {
+  const resp = await fetch(`https://api.telegram.org/bot${tg.botToken}/${method}`, {
+    method: 'POST',
+    body: isForm ? body : JSON.stringify(body),
+    ...(isForm ? {} : { headers: { 'Content-Type': 'application/json' } })
+  });
+  if (!resp.ok) {
+    throw new Error(`Telegram ${method} HTTP ` + resp.status + ' ' + (await resp.text()).slice(0, 120));
+  }
+  return resp.json().catch(() => ({}));
+}
+
+async function telegramInstantSendMedia(tg, url, kind) {
+  const method = kind === 'photo' ? 'sendPhoto' : kind === 'video' ? 'sendVideo' : kind === 'audio' ? 'sendAudio' : 'sendDocument';
+  const field = kind === 'photo' ? 'photo' : kind === 'video' ? 'video' : kind === 'audio' ? 'audio' : 'document';
+  try {
+    await telegramApi(tg, method, { chat_id: tg.chatId, [field]: url });
+    return;
+  } catch (err) {
+    if (url.startsWith('data:')) throw err;
+    const fetched = await fetch(url, { credentials: 'omit' });
+    if (!fetched.ok) throw err;
+    const form = new FormData();
+    form.append('chat_id', tg.chatId);
+    form.append(field, await fetched.blob(), 'media');
+    await telegramApi(tg, method, form, true);
+  }
+}
+
+async function telegramInstant(record, tg) {
+  const who = record.isSelf ? 'Bạn' : record.personName || record.senderName || 'Ai đó';
+  const thread = record.threadName && record.threadName !== record.personName ? ` (nhóm ${record.threadName})` : '';
+  const time = new Date(record.unsentAt || record.timestamp || Date.now()).toLocaleString('vi-VN');
+  const lines = [`🗑 <b>${escapeTelegramHtml(who)}</b> đã thu hồi 1 tin nhắn${escapeTelegramHtml(thread)}`];
+  const text = String(record.text || '').trim();
+  lines.push(text ? escapeTelegramHtml(text.slice(0, 3500)) : '<i>(không có chữ)</i>');
+  lines.push(`<i>${escapeTelegramHtml(time)}</i>`);
+  await telegramApi(tg, 'sendMessage', {
+    chat_id: tg.chatId,
+    text: lines.join('\\n'),
+    parse_mode: 'HTML'
+  });
+
+  const attachments = Array.isArray(record.attachments) ? record.attachments.slice(0, 8) : [];
+  for (const url of attachments) {
+    if (typeof url !== 'string' || !url) continue;
+    if (url.startsWith('data:')) {
+      const { blob, mime } = dataUrlToUploadBlob(url);
+      const kind = instantMediaKind(url, mime);
+      const method = kind === 'photo' ? 'sendPhoto' : kind === 'video' ? 'sendVideo' : kind === 'audio' ? 'sendAudio' : 'sendDocument';
+      const field = kind === 'photo' ? 'photo' : kind === 'video' ? 'video' : kind === 'audio' ? 'audio' : 'document';
+      const ext = mime === 'image/webp' ? 'webp' : mime === 'image/png' ? 'png' : mime === 'image/jpeg' ? 'jpg' : mime === 'image/gif' ? 'gif' : 'bin';
+      const form = new FormData();
+      form.append('chat_id', tg.chatId);
+      form.append(field, blob, `photo.${ext}`);
+      await telegramApi(tg, method, form, true);
+    } else {
+      await telegramInstantSendMedia(tg, url, instantMediaKind(url, ''));
+    }
+  }
+}
+
+async function jobTelegramInstant(job) {
+  const settings = await getSettings();
+  const tg = (settings.upload && settings.upload.telegram) || {};
+  if (!tg.botToken || !tg.chatId) throw new Error('Chưa cấu hình Telegram');
+  await telegramInstant(job.record || {}, tg);
+  return { ok: true };
+}
+
 /* --------------------------------------------------------------- dispatch */
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -970,6 +1077,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         return jobClear();
       case 'test-upload':
         return jobTestUpload();
+      case 'telegram-instant':
+        return jobTelegramInstant(job);
       default:
         throw new Error('Job không hỗ trợ: ' + job.type);
     }
