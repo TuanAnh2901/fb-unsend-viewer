@@ -59,6 +59,7 @@ function cacheDom() {
   dom.footerInfo = document.getElementById('footer-info');
   dom.versionTag = document.getElementById('version-tag');
   dom.debugBtn = document.getElementById('debug-btn');
+  dom.copyAllBtn = document.getElementById('copy-all-btn');
 
   dom.updateBanner = document.getElementById('update-banner');
   dom.updateBannerTitle = document.getElementById('update-banner-title');
@@ -1420,6 +1421,26 @@ function bindEvents() {
   }
   if (dom.debugBtn) {
     dom.debugBtn.addEventListener('click', exportDebugReport);
+  }
+  if (dom.copyAllBtn) {
+    dom.copyAllBtn.addEventListener('click', function () {
+      const keyword = (dom.searchInput.value || '').trim().toLowerCase();
+      const baseItems = appState.unsentMessages.filter(
+        (item) => matchesSelectedThread(item, appState.threadFilter) && matchesKeyword(item, keyword)
+      );
+      const visibleItems = baseItems.filter((item) => matchesTabFilter(item, appState.tabFilter));
+      const text = visibleItems
+        .map((item) => {
+          const who = item.isSelf ? 'Bạn' : item.personName || item.senderName || 'Ai đó';
+          const t = item.text || '';
+          const ts = new Date(getRecordTime(item)).toLocaleString('vi-VN');
+          return `[${ts}] ${who}: ${t}`;
+        })
+        .join('\\n');
+      navigator.clipboard.writeText(text).then(function () {
+        showStatus('Đã sao chép ' + visibleItems.length + ' tin');
+      });
+    });
   }
   if (dom.versionTag) {
     dom.versionTag.addEventListener('click', function () {
