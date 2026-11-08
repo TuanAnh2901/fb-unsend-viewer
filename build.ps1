@@ -12,7 +12,7 @@ if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 if (Test-Path $zip) { Remove-Item $zip -Force }
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 
-$files = 'manifest.json', 'background.js', 'content.js', 'injected.js', 'popup.html', 'popup.css', 'popup.js', 'styles.css', 'archive-defaults.js', 'offscreen.html', 'offscreen.js', 'options.html', 'options.css', 'options.js'
+$files = 'manifest.json', 'background.js', 'content.js', 'injected.js', 'dash-utils.js', 'popup.html', 'popup.css', 'popup.js', 'styles.css', 'archive-defaults.js', 'offscreen.html', 'offscreen.js', 'options.html', 'options.css', 'options.js'
 foreach ($f in $files) { Copy-Item (Join-Path $root $f) $out }
 Copy-Item (Join-Path $root 'icons') $out -Recurse
 
