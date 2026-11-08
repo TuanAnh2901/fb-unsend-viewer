@@ -1021,19 +1021,21 @@ async function telegramInstantSendMedia(tg, url, kind) {
   }
 }
 
-async function telegramInstant(record, tg) {
+async function telegramInstant(record, tg, mediaOnly) {
   const who = record.isSelf ? 'Bạn' : record.personName || record.senderName || 'Ai đó';
   const thread = record.threadName && record.threadName !== record.personName ? ` (nhóm ${record.threadName})` : '';
   const time = new Date(record.unsentAt || record.timestamp || Date.now()).toLocaleString('vi-VN');
-  const lines = [`🗑 <b>${escapeTelegramHtml(who)}</b> đã thu hồi 1 tin nhắn${escapeTelegramHtml(thread)}`];
-  const text = String(record.text || '').trim();
-  lines.push(text ? escapeTelegramHtml(text.slice(0, 3500)) : '<i>(không có chữ)</i>');
-  lines.push(`<i>${escapeTelegramHtml(time)}</i>`);
-  await telegramApi(tg, 'sendMessage', {
-    chat_id: tg.chatId,
-    text: lines.join('\n'),
-    parse_mode: 'HTML'
-  });
+  if (!mediaOnly) {
+    const lines = [`🗑 <b>${escapeTelegramHtml(who)}</b> đã thu hồi 1 tin nhắn${escapeTelegramHtml(thread)}`];
+    const text = String(record.text || '').trim();
+    lines.push(text ? escapeTelegramHtml(text.slice(0, 3500)) : '<i>(không có chữ)</i>');
+    lines.push(`<i>${escapeTelegramHtml(time)}</i>`);
+    await telegramApi(tg, 'sendMessage', {
+      chat_id: tg.chatId,
+      text: lines.join('\n'),
+      parse_mode: 'HTML'
+    });
+  }
 
   const attachments = Array.isArray(record.attachments) ? record.attachments.slice(0, 8) : [];
   for (const url of attachments) {
@@ -1058,7 +1060,7 @@ async function jobTelegramInstant(job) {
   const settings = await getSettings();
   const tg = (settings.upload && settings.upload.telegram) || {};
   if (!tg.botToken || !tg.chatId) throw new Error('Chưa cấu hình Telegram');
-  await telegramInstant(job.record || {}, tg);
+  await telegramInstant(job.record || {}, tg, job.mediaOnly);
   return { ok: true };
 }
 

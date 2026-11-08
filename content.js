@@ -1651,11 +1651,16 @@
   // Ảnh base64 đã nằm sẵn trong record nên không cần gửi lại (chuỗi rất dài).
   // Báo cho background khi có tin gỡ MỚI (isNew) để tải bytes media + push Telegram tức thì.
   // Tin text-only cũng báo (attachments rỗng) vì Telegram instant cần text.
-  function notifyArchiveCandidate(record, isNew) {
-    if (!record || !isNew || !isExtensionContextValid() || !chrome?.runtime?.sendMessage) return;
+  // Key gọn để so sánh attachment (data-URL dài hàng trăm KB, không snapshot nguyên).
+  function attachmentKey(url) {
+    if (typeof url !== 'string') return '';
+    if (url.length <= 300) return url;
+    return url.length + ':' + url.slice(0, 24) + ':' + url.slice(-24);
+  }
+
+  function notifyArchiveCandidate(record, isNew, mediaOnly) {
+    if (!record || !isNew || !isExtensionContextValid() || !chrome?.runtime?.sendMessage) return [];
     try {
-      // Ảnh inline canvas là data-URL ~100KB–1.2MB (xem MAX_CACHED_IMAGE_BYTES),
-      // cap phải lớn hơn để Telegram instant nhận được ảnh.
       const attachments = (record.attachments || [])
         .filter((url) => typeof url === 'string' && url.length < 2000000)
         .slice(0, 8);
@@ -1670,10 +1675,14 @@
           text: (record.text || '').slice(0, 4000),
           timestamp: record.timestamp,
           unsentAt: record.unsentAt,
-          attachments
-        }
+          attachments,
+          _mediaOnly: Boolean(mediaOnly)
+          }
       });
-    } catch (_) {}
+      return attachments.map(attachmentKey);
+    } catch (_) {
+      return [];
+    }
   }
 
   // Dọn record đã export và quá hạn. Chạy ở đây (không phải background) vì
@@ -1863,7 +1872,15 @@
       dlog('UNSENT-MERGED', '#00cec9', 'Cập nhật bản ghi gỡ đã có trong History:', merged);
       updateActiveToastIfPresent(merged);
       saveToStorage();
-      notifyArchiveCandidate(merged, false);
+      // Ảnh về sau (xóa nhanh khi ảnh chưa load): gửi follow-up chỉ-media qua Telegram.
+      if (existingItem._notifiedAttKeys) {
+        const prevKeys = new Set(existingItem._notifiedAttKeys);
+        const newOnes = mergedAttachments.filter((u) => !prevKeys.has(attachmentKey(u)));
+        if (newOnes.length > 0) {
+          notifyArchiveCandidate({ ...merged, attachments: newOnes }, true, true);
+        }
+        merged._notifiedAttKeys = mergedAttachments.map(attachmentKey);
+      }
       return { record: merged, isNew: false };
     }
 
@@ -1905,7 +1922,7 @@
     saveToStorage();
     showUnsentToast(finalRecord);
     notifyUnreadBadge();
-    notifyArchiveCandidate(finalRecord, true);
+    finalRecord._notifiedAttKeys = notifyArchiveCandidate(finalRecord, true);
     return { record: finalRecord, isNew: true };
   }
 

@@ -340,7 +340,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       // ARCHIVE_RECORD chỉ được content script gửi khi tin gỡ là mới nên không lo trùng.
       if (settings.upload.enabled && tg.instant !== false && tg.botToken && tg.chatId) {
         try {
-          await runArchiveJob({ type: 'telegram-instant', record });
+          await runArchiveJob({ type: 'telegram-instant', record, mediaOnly: Boolean(record._mediaOnly) });
         } catch (err) {
           await archiveLog('Telegram instant lỗi: ' + String(err?.message || err));
         }
