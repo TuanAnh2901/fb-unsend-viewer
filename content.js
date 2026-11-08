@@ -1654,8 +1654,10 @@
   function notifyArchiveCandidate(record, isNew) {
     if (!record || !isNew || !isExtensionContextValid() || !chrome?.runtime?.sendMessage) return;
     try {
+      // Ảnh inline canvas là data-URL ~100KB–1.2MB (xem MAX_CACHED_IMAGE_BYTES),
+      // cap phải lớn hơn để Telegram instant nhận được ảnh.
       const attachments = (record.attachments || [])
-        .filter((url) => typeof url === 'string' && url.length < 12000)
+        .filter((url) => typeof url === 'string' && url.length < 2000000)
         .slice(0, 8);
       chrome.runtime.sendMessage({
         type: 'ARCHIVE_RECORD',
