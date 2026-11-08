@@ -20,6 +20,7 @@
   ],
   "host_permissions": [
     "*://*.facebook.com/*",
+    "*://*.messenger.com/*",
     "*://*.fbcdn.net/*",
     "*://*.cdn.fbsbx.com/*",
     "*://*.mmg.whatsapp.net/*",
@@ -50,7 +51,8 @@
   "content_scripts": [
     {
       "matches": [
-        "*://*.facebook.com/*"
+        "*://*.facebook.com/*",
+        "*://*.messenger.com/*"
       ],
       "js": [
         "dash-utils.js",
@@ -61,7 +63,8 @@
     },
     {
       "matches": [
-        "*://*.facebook.com/*"
+        "*://*.facebook.com/*",
+        "*://*.messenger.com/*"
       ],
       "js": [
         "dash-utils.js",
