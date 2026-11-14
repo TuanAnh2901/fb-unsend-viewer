@@ -1259,6 +1259,13 @@
         dlog('BLOB-FETCH-MISS', '#e84118', 'MAIN fetch blob thất bại:', { blobUrl, error });
         return;
       }
+      if (dataUrl.length > MAX_MEDIA_BLOB_BYTES) {
+        dlog('BLOB-FETCH-MISS', '#fdcb6e', 'data-URL quá lớn, không lưu record:', {
+          blobUrl,
+          bytes: dataUrl.length
+        });
+        return;
+      }
       blobMediaFetched.set(blobUrl, dataUrl);
       if (blobMediaFetched.size > 60) {
         const firstKey = blobMediaFetched.keys().next().value;
