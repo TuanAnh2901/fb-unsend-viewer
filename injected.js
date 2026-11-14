@@ -916,6 +916,20 @@
   function triggerMessageUnsent(rawMessageId, extraInfo = {}) {
     const messageId = resolveCanonicalMessageId(rawMessageId);
     if (!messageId) return;
+    // Chặn race: nếu blob media đang fetch dở, đợi fetch xong (tối đa 2s) rồi mới
+    // phát sự kiện gỡ — để bản lưu đã kèm bytes thay vì chỉ nhãn.
+    const pendingPrefetch = pendingMediaPrefetchByMsgId.get(messageId);
+    const run = () => finalizeMessageUnsent(rawMessageId, extraInfo);
+    if (pendingPrefetch) {
+      Promise.race([pendingPrefetch, new Promise((r) => setTimeout(r, 2000))]).then(run, run);
+    } else {
+      run();
+    }
+  }
+
+  function finalizeMessageUnsent(rawMessageId, extraInfo = {}) {
+    const messageId = resolveCanonicalMessageId(rawMessageId);
+    if (!messageId) return;
 
     const e2eeIds = extractIdsFromE2EEMsgId(messageId);
     const existing =
@@ -2556,6 +2570,56 @@
   }
 
   const mediaPrefetchAttempted = new Set();
+  // fullId -> Promise<void> của lần fetch đang chạy: tín hiệu gỡ sẽ chờ promise này
+  const pendingMediaPrefetchByMsgId = new Map();
+
+  function prefetchMediaBlobByHash({ fullId, altIds = [], ptHash, threadJid = '', timestamp = null, kind }) {
+    if (!fullId || !ptHash || mediaPrefetchAttempted.has(ptHash)) return null;
+    const mimeType =
+      kind === 'Video' ? 'video/mp4' : kind === 'Image' ? 'image/jpeg' : 'audio/ogg';
+    const bridgeSendMod = getFbModule('MAWBridgeSendAndReceive');
+    if (!bridgeSendMod?.sendAndReceive) {
+      // module chưa sẵn sàng: bỏ cờ attempted để lần sau thử lại
+      mediaPrefetchAttempted.delete(ptHash);
+      return null;
+    }
+    mediaPrefetchAttempted.add(ptHash);
+    const p = Promise.resolve(
+      bridgeSendMod.sendAndReceive('backend', 'getBlobDataUrlByPlaintextHash', {
+        description: 'media_prefetch',
+        plaintextHash: ptHash
+      })
+    )
+      .then(async (blobRes) => {
+        let dataUrl = '';
+        if (blobRes instanceof Blob && blobRes.size > 0) {
+          dataUrl = bytesToDataUrl(await blobRes.arrayBuffer(), blobRes.type || mimeType);
+        } else if (typeof blobRes === 'string' && blobRes.startsWith('data:')) {
+          dataUrl = blobRes;
+        }
+        if (!dataUrl) return;
+        registerCapturedMessage({
+          messageId: fullId,
+          altIds,
+          text: '',
+          threadId: String(threadJid || '').replace(/@(msgr|g\.us|c\.us)$/i, ''),
+          attachments: [dataUrl],
+          timestamp,
+          source: 'MpsBridge:MAWBridgeNewMediaHandler.call'
+        });
+        dlog('MEDIA-PREFETCH', '#00b894', 'Đã lấy trước bytes media theo plaintextHash', {
+          messageId: fullId,
+          kind,
+          bytes: dataUrl.length
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        pendingMediaPrefetchByMsgId.delete(fullId);
+      });
+    pendingMediaPrefetchByMsgId.set(fullId, p);
+    return p;
+  }
 
   function handleMawNewMediaEvent(args) {
     try {
@@ -2566,10 +2630,9 @@
       const kind = mediaKindOf(mediaInfo);
       if (!kind) return;
       const threadJid = String(mediaInfo.threadJid || '').trim();
+      const ptHash = String(mediaInfo.plaintextHash || '').trim();
       const tsRaw = Number(mediaInfo.ts) || 0;
       const timestamp = tsRaw > 0 ? (tsRaw < 10000000000 ? tsRaw * 1000 : tsRaw) : null;
-      const mimeType =
-        kind === 'Video' ? 'video/mp4' : kind === 'Image' ? 'image/jpeg' : 'audio/ogg';
 
       for (const rawMid of Array.isArray(mediaInfo.msgIds) ? mediaInfo.msgIds : []) {
         if (!rawMid) continue;
@@ -2582,47 +2645,8 @@
           fullId = midStr;
         }
         if (!fullId) continue;
-
-        const ptHash = String(mediaInfo.plaintextHash || '').trim();
-        const bridgeSendMod = getFbModule('MAWBridgeSendAndReceive');
-        if (
-          ptHash &&
-          bridgeSendMod?.sendAndReceive &&
-          !mediaPrefetchAttempted.has(ptHash)
-        ) {
-          mediaPrefetchAttempted.add(ptHash);
-          Promise.resolve(
-            bridgeSendMod.sendAndReceive('backend', 'getBlobDataUrlByPlaintextHash', {
-              description: 'media_prefetch',
-              plaintextHash: ptHash
-            })
-          )
-            .then(async (blobRes) => {
-              let dataUrl = '';
-              if (blobRes instanceof Blob && blobRes.size > 0) {
-                dataUrl = bytesToDataUrl(await blobRes.arrayBuffer(), blobRes.type || mimeType);
-              } else if (typeof blobRes === 'string' && blobRes.startsWith('data:')) {
-                dataUrl = blobRes;
-              }
-              if (!dataUrl) return;
-              registerCapturedMessage({
-                messageId: fullId,
-                altIds,
-                text: '',
-                threadId: threadJid.replace(/@(msgr|g\.us|c\.us)$/i, ''),
-                attachments: [dataUrl],
-                timestamp,
-                source: 'MpsBridge:MAWBridgeNewMediaHandler.call'
-              });
-              dlog('MEDIA-PREFETCH', '#00b894', 'Đã lấy trước bytes media theo plaintextHash', {
-                messageId: fullId,
-                kind,
-                filesize: mediaInfo.filesize,
-                bytes: dataUrl.length
-              });
-            })
-            .catch(() => {});
-        }
+        // prefetch ngay trong transaction gửi tin — sớm nhất Facebook cho phép
+        prefetchMediaBlobByHash({ fullId, altIds, ptHash, threadJid, timestamp, kind });
       }
     } catch (_) {}
   }
@@ -2797,9 +2821,21 @@
 
             // Media-only (voice/video/ảnh qua bridge) không có text lẫn attachments array
             // nhưng vẫn phải ghi nhận, kèm nhãn để khi bị thu hồi còn gì đó để khôi phục.
-            const mediaLabel =
-              cleanText || attachments.length > 0 ? '' : mediaLabelFor(obj);
-            if (cleanText || attachments.length > 0 || (mediaLabel && (mediaKindOf(obj) || obj.hasMedia))) {
+            const mediaKind = mediaKindOf(obj);
+            const ptHashForPrefetch =
+              mediaKind || obj.hasMedia ? String(obj.plaintextHash || '').trim() : '';
+            const mediaLabel = cleanText || attachments.length > 0 ? '' : mediaLabelFor(obj);
+            if (ptHashForPrefetch) {
+              prefetchMediaBlobByHash({
+                fullId: msgId,
+                altIds,
+                ptHash: ptHashForPrefetch,
+                threadJid: String(obj.chatJid || obj.threadJid || ''),
+                timestamp,
+                kind: mediaKind
+              });
+            }
+            if (cleanText || attachments.length > 0 || (mediaLabel && (mediaKind || obj.hasMedia))) {
               const isBridgeSource =
                 typeof context.source === 'string' && context.source.startsWith('MpsBridge:');
               if (!timestamp || (!isBridgeSource && isOldHistoricalTimestamp(timestamp))) return;
