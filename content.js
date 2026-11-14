@@ -1226,6 +1226,70 @@
     } catch (_) {}
   }
 
+  // Audio/video trong chat hay dùng src blob: mà content world fetch không được —
+  // nhờ MAIN world fetch rồi ghép data-URL vào record theo msgId.
+  const blobMediaRequested = new Set();
+  const blobMediaFetched = new Map();
+
+  function requestBlobMediaFetch(blobUrl, msgId, mediaKind) {
+    if (!blobUrl || !blobUrl.startsWith('blob:')) return '';
+    const cached = blobMediaFetched.get(blobUrl);
+    if (cached) return cached;
+    if (!blobMediaRequested.has(blobUrl)) {
+      blobMediaRequested.add(blobUrl);
+      try {
+        window.postMessage(
+          {
+            source: 'FB_UNSEND_EXTENSION_CONTENT',
+            type: 'FETCH_MEDIA_BLOB',
+            payload: { blobUrl, msgId: msgId || '', mediaKind: mediaKind || '' }
+          },
+          '*'
+        );
+      } catch (_) {}
+    }
+    return '';
+  }
+
+  function handleBlobMediaResult(payload) {
+    try {
+      const { blobUrl, msgId, dataUrl, error } = payload || {};
+      if (!blobUrl) return;
+      if (!dataUrl) {
+        dlog('BLOB-FETCH-MISS', '#e84118', 'MAIN fetch blob thất bại:', { blobUrl, error });
+        return;
+      }
+      blobMediaFetched.set(blobUrl, dataUrl);
+      if (blobMediaFetched.size > 60) {
+        const firstKey = blobMediaFetched.keys().next().value;
+        blobMediaFetched.delete(firstKey);
+      }
+      const canonical = resolveContentCanonicalId(String(msgId || ''));
+      const bare = extractBareStanzaId(canonical) || canonical;
+      const idCandidatesOf = (r) =>
+        [r.messageId, r.originalMessageId, r.revokeMessageId, r.fiberMsgId].filter(Boolean);
+      const matchRecord = (r) =>
+        idCandidatesOf(r).some((id) => {
+          if (id === canonical) return true;
+          const otherBare = extractBareStanzaId(id);
+          return Boolean(bare && otherBare && otherBare === bare);
+        });
+      let target = unsentMessagesList.find(matchRecord);
+      if (!target) {
+        target = recentMessagesList.find(matchRecord);
+      }
+      if (target && Array.isArray(target.attachments) && !target.attachments.includes(dataUrl)) {
+        target.attachments.push(dataUrl);
+        dlog('BLOB-FETCH-HIT', '#00b894', 'Đã ghép media blob vào record', {
+          messageId: target.messageId,
+          bytes: dataUrl.length
+        });
+        saveToStorage();
+        scheduleDomScan();
+      }
+    } catch (_) {}
+  }
+
   function buildDomChatRowsSnapshot() {
     try {
       const rows = getActualChatRows();
@@ -1379,6 +1443,8 @@
       scheduleDomScan();
       setTimeout(scheduleDomScan, 500);
       setTimeout(scheduleDomScan, 1500);
+    } else if (type === 'FB_MEDIA_BLOB_RESULT') {
+      handleBlobMediaResult(payload);
     } else if (type === 'FB_MAIN_DEBUG_DUMP') {
       if (debugExportFallbackTimer) {
         clearTimeout(debugExportFallbackTimer);
@@ -2888,7 +2954,21 @@
         mediaEl.currentSrc ||
         mediaEl.src ||
         (sourceChild ? sourceChild.getAttribute('src') || '' : '');
-      if (!rawSrc || rawSrc.startsWith('data:image/svg')) return;
+      if (!rawSrc) return;
+      if (rawSrc.startsWith('data:image/svg')) return;
+
+      // audio/video dùng src blob: — nhờ MAIN world fetch; cached trả data-URL khi xong
+      if (mediaEl.tagName !== 'IMG' && rawSrc.startsWith('blob:')) {
+        const fetched = requestBlobMediaFetch(
+          rawSrc,
+          currentFiberId,
+          mediaEl.tagName === 'AUDIO' ? 'audio' : 'video'
+        );
+        if (fetched && !attachments.includes(fetched)) {
+          attachments.push(fetched);
+        }
+        return;
+      }
 
       if (mediaEl.tagName === 'IMG') {
         if (isAvatarOrDecorativeImage(mediaEl, rawSrc, rowSenderName)) {

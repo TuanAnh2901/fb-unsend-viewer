@@ -1122,6 +1122,10 @@
       dlog('PROC', '#9c88ff', moduleName, { args, returnValue });
     }
 
+    if (/^MAWBridgeNewMediaHandler\.call$/i.test(moduleName)) {
+      handleMawNewMediaEvent(args);
+    }
+
     if (/^MpsRavenToBridge\.(processRavenAttachment|ravenToBridge)$/i.test(moduleName)) {
       try {
         const arg0 = args[0];
@@ -2525,6 +2529,104 @@
     inspectPlainObject(node, 0, context);
   }
 
+  // ── Media-only (voice/video/ảnh): MAWBridgeNewMediaHandler cho đủ metadata
+  // (msgIds, mediaType, duration, filesize, plaintextHash, threadJid, ts) — fetch
+  // blob NGAY lúc gửi để dù bị thu hồi 3s sau ta vẫn có bytes trong tay.
+  const MAW_MEDIA_LABELS = {
+    Ptt: (durMs) => `🎤 [Tin nhắn thoại${durMs ? ' ' + Math.round(durMs / 1000) + 's' : ''}]`,
+    Audio: (durMs) => `🎤 [Tin nhắn thoại${durMs ? ' ' + Math.round(durMs / 1000) + 's' : ''}]`,
+    VoiceClip: (durMs) => `🎤 [Tin nhắn thoại${durMs ? ' ' + Math.round(durMs / 1000) + 's' : ''}]`,
+    Video: () => '🎬 [Video]',
+    Image: () => '🖼 [Ảnh]'
+  };
+
+  function mediaKindOf(obj) {
+    const t = String(obj?.type_ || obj?.type || obj?.mediaType || '').trim();
+    return Object.prototype.hasOwnProperty.call(MAW_MEDIA_LABELS, t) ? t : '';
+  }
+
+  function mediaLabelFor(obj) {
+    const kind = mediaKindOf(obj);
+    if (!kind) return '';
+    try {
+      return MAW_MEDIA_LABELS[kind](Number(obj.duration) || 0);
+    } catch (_) {
+      return MAW_MEDIA_LABELS[kind](0);
+    }
+  }
+
+  const mediaPrefetchAttempted = new Set();
+
+  function handleMawNewMediaEvent(args) {
+    try {
+      const mediaInfo = args.find(
+        (a) => a && typeof a === 'object' && (Array.isArray(a.msgIds) || a.plaintextHash)
+      );
+      if (!mediaInfo) return;
+      const kind = mediaKindOf(mediaInfo);
+      if (!kind) return;
+      const threadJid = String(mediaInfo.threadJid || '').trim();
+      const tsRaw = Number(mediaInfo.ts) || 0;
+      const timestamp = tsRaw > 0 ? (tsRaw < 10000000000 ? tsRaw * 1000 : tsRaw) : null;
+      const mimeType =
+        kind === 'Video' ? 'video/mp4' : kind === 'Image' ? 'image/jpeg' : 'audio/ogg';
+
+      for (const rawMid of Array.isArray(mediaInfo.msgIds) ? mediaInfo.msgIds : []) {
+        if (!rawMid) continue;
+        const midStr = String(rawMid).trim();
+        let fullId = '';
+        const altIds = [midStr];
+        if (/^\d{15,22}$/.test(midStr) && threadJid) {
+          fullId = `${threadJid}.${midStr}`;
+        } else if (midStr.includes('@msgr.') || midStr.includes('@g.us.') || midStr.startsWith('mid.$')) {
+          fullId = midStr;
+        }
+        if (!fullId) continue;
+
+        const ptHash = String(mediaInfo.plaintextHash || '').trim();
+        const bridgeSendMod = getFbModule('MAWBridgeSendAndReceive');
+        if (
+          ptHash &&
+          bridgeSendMod?.sendAndReceive &&
+          !mediaPrefetchAttempted.has(ptHash)
+        ) {
+          mediaPrefetchAttempted.add(ptHash);
+          Promise.resolve(
+            bridgeSendMod.sendAndReceive('backend', 'getBlobDataUrlByPlaintextHash', {
+              description: 'media_prefetch',
+              plaintextHash: ptHash
+            })
+          )
+            .then(async (blobRes) => {
+              let dataUrl = '';
+              if (blobRes instanceof Blob && blobRes.size > 0) {
+                dataUrl = bytesToDataUrl(await blobRes.arrayBuffer(), blobRes.type || mimeType);
+              } else if (typeof blobRes === 'string' && blobRes.startsWith('data:')) {
+                dataUrl = blobRes;
+              }
+              if (!dataUrl) return;
+              registerCapturedMessage({
+                messageId: fullId,
+                altIds,
+                text: '',
+                threadId: threadJid.replace(/@(msgr|g\.us|c\.us)$/i, ''),
+                attachments: [dataUrl],
+                timestamp,
+                source: 'MpsBridge:MAWBridgeNewMediaHandler.call'
+              });
+              dlog('MEDIA-PREFETCH', '#00b894', 'Đã lấy trước bytes media theo plaintextHash', {
+                messageId: fullId,
+                kind,
+                filesize: mediaInfo.filesize,
+                bytes: dataUrl.length
+              });
+            })
+            .catch(() => {});
+        }
+      }
+    } catch (_) {}
+  }
+
   function inspectPlainObject(
     obj,
     depth = 0,
@@ -2693,14 +2795,18 @@
               attachments.push(unvaultString(directPlayable));
             }
 
-            if (cleanText || attachments.length > 0) {
+            // Media-only (voice/video/ảnh qua bridge) không có text lẫn attachments array
+            // nhưng vẫn phải ghi nhận, kèm nhãn để khi bị thu hồi còn gì đó để khôi phục.
+            const mediaLabel =
+              cleanText || attachments.length > 0 ? '' : mediaLabelFor(obj);
+            if (cleanText || attachments.length > 0 || (mediaLabel && (mediaKindOf(obj) || obj.hasMedia))) {
               const isBridgeSource =
                 typeof context.source === 'string' && context.source.startsWith('MpsBridge:');
               if (!timestamp || (!isBridgeSource && isOldHistoricalTimestamp(timestamp))) return;
               registerCapturedMessage({
                 messageId: msgId,
                 altIds,
-                text: cleanText,
+                text: cleanText || mediaLabel,
                 senderId,
                 threadId,
                 senderName,
@@ -3404,11 +3510,35 @@
     return out;
   }
 
+  // MAIN world fetch được blob: URL (content world không). Trả data-URL về content
+  // để ghép vào record của tin nhắn trước khi bị thu hồi.
+  async function handleBlobFetchRequest(payload) {
+    try {
+      const { blobUrl, msgId } = payload || {};
+      if (!blobUrl || !String(blobUrl).startsWith('blob:')) return;
+      const res = await fetch(blobUrl);
+      const blob = await res.blob();
+      if (!blob || blob.size === 0) throw new Error('blob rỗng');
+      const dataUrl = bytesToDataUrl(await blob.arrayBuffer(), blob.type);
+      if (dataUrl) {
+        emitToContentScript('FB_MEDIA_BLOB_RESULT', { blobUrl, msgId, dataUrl });
+      }
+    } catch (err) {
+      emitToContentScript('FB_MEDIA_BLOB_RESULT', {
+        blobUrl: payload?.blobUrl,
+        msgId: payload?.msgId,
+        error: String(err)
+      });
+    }
+  }
+
   window.addEventListener('message', (event) => {
     if (event.source !== window || !event.data) return;
     if (event.data.source === 'FB_UNSEND_EXTENSION_CONTENT') {
       if (event.data.type === 'SCAN_FIBER') {
         scanReactFiberOnChatRows();
+      } else if (event.data.type === 'FETCH_MEDIA_BLOB') {
+        handleBlobFetchRequest(event.data.payload);
       } else if (event.data.type === 'REQUEST_MAIN_DEBUG_DUMP') {
         scanReactFiberOnChatRows();
         try {
