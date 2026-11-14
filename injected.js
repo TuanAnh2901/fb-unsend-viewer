@@ -2575,7 +2575,6 @@
 
   // Bytes media giữ nguyên kích thước trong RAM (Telegram cần full); chỉ bản LƯU
   // chrome.storage mới cắt phần quá nặng (content.js MAX_MEDIA_BLOB_BYTES).
-  const MAW_MEDIA_LABELS = {
 
   function prefetchMediaBlobByHash({ fullId, altIds = [], ptHash, threadJid = '', timestamp = null, kind }) {
     if (!fullId || !ptHash || mediaPrefetchAttempted.has(ptHash)) return null;
