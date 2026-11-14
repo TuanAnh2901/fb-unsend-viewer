@@ -2573,9 +2573,9 @@
   // fullId -> Promise<void> của lần fetch đang chạy: tín hiệu gỡ sẽ chờ promise này
   const pendingMediaPrefetchByMsgId = new Map();
 
-  // Giới hạn bytes blob giữ vào record — chrome.storage.local quota tổng ~10MB,
-  // video lớn phải bỏ (CDN URL vẫn còn ở đường khác), không để kéo nổ cả history.
-  const MAX_MEDIA_BLOB_BYTES = 3000000;
+  // Bytes media giữ nguyên kích thước trong RAM (Telegram cần full); chỉ bản LƯU
+  // chrome.storage mới cắt phần quá nặng (content.js MAX_MEDIA_BLOB_BYTES).
+  const MAW_MEDIA_LABELS = {
 
   function prefetchMediaBlobByHash({ fullId, altIds = [], ptHash, threadJid = '', timestamp = null, kind }) {
     if (!fullId || !ptHash || mediaPrefetchAttempted.has(ptHash)) return null;
@@ -2597,20 +2597,8 @@
       .then(async (blobRes) => {
         let dataUrl = '';
         if (blobRes instanceof Blob && blobRes.size > 0) {
-          if (blobRes.size <= MAX_MEDIA_BLOB_BYTES) {
-            dataUrl = bytesToDataUrl(await blobRes.arrayBuffer(), blobRes.type || mimeType);
-          } else {
-            dlog('MEDIA-PREFETCH-SKIP', '#fdcb6e', 'Media quá lớn, bỏ qua giữ bytes', {
-              messageId: fullId,
-              kind,
-              filesize: blobRes.size
-            });
-          }
-        } else if (
-          typeof blobRes === 'string' &&
-          blobRes.startsWith('data:') &&
-          blobRes.length <= MAX_MEDIA_BLOB_BYTES
-        ) {
+          dataUrl = bytesToDataUrl(await blobRes.arrayBuffer(), blobRes.type || mimeType);
+        } else if (typeof blobRes === 'string' && blobRes.startsWith('data:')) {
           dataUrl = blobRes;
         }
         if (!dataUrl) return;
@@ -3571,14 +3559,6 @@
       const res = await fetch(blobUrl);
       const blob = await res.blob();
       if (!blob || blob.size === 0) throw new Error('blob rỗng');
-      if (blob.size > MAX_MEDIA_BLOB_BYTES) {
-        emitToContentScript('FB_MEDIA_BLOB_RESULT', {
-          blobUrl,
-          msgId,
-          error: `blob ${blob.size} bytes > cap ${MAX_MEDIA_BLOB_BYTES}`
-        });
-        return;
-      }
       const dataUrl = bytesToDataUrl(await blob.arrayBuffer(), blob.type);
       if (dataUrl) {
         emitToContentScript('FB_MEDIA_BLOB_RESULT', { blobUrl, msgId, dataUrl });

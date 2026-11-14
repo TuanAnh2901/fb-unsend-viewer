@@ -12,6 +12,9 @@
   const STORAGE_KEY_TOAST_ENABLED = 'fb_unsend_toast_enabled';
   const STORAGE_KEY_ORPHANED_BRIDGE = 'fb_unsend_orphaned_bridge_v1';
   const MAX_STORED_MESSAGES = 500;
+  // Data-URL attachment vượt ngưỡng này KHÔNG được ghi vào chrome.storage (quota
+  // tổng ~10MB) nhưng vẫn sống trong RAM để Telegram/archive nhận full.
+  const MAX_MEDIA_BLOB_BYTES = 3000000;
 
   // Ảnh khôi phục giữ nguyên độ phân giải gốc của ảnh trong khung chat (trước đây cap 360px
   // nên ảnh lưu lại bị mờ/nhỏ). Chỉ chặn ảnh cực lớn và ảnh nặng để storage không phình.
@@ -1182,12 +1185,23 @@
         saveOrphanedBridgeToLocalStorage();
         return;
       }
+      // Bản lưu storage bỏ attachment quá nặng (RAM vẫn giữ full cho Telegram/archive)
+      const trimForStorage = (r) => {
+        const clean = stripDomReferences(r);
+        if (Array.isArray(clean.attachments)) {
+          const kept = clean.attachments.filter(
+            (u) => typeof u !== 'string' || u.length <= MAX_MEDIA_BLOB_BYTES
+          );
+          if (kept.length !== clean.attachments.length) clean.attachments = kept;
+        }
+        return clean;
+      };
       try {
         if (recentMessagesList.length > MAX_STORED_MESSAGES) {
           recentMessagesList = recentMessagesList.slice(-MAX_STORED_MESSAGES);
         }
-        const cleanRecent = recentMessagesList.map(stripDomReferences);
-        const cleanUnsent = unsentMessagesList.map(stripDomReferences);
+        const cleanRecent = recentMessagesList.map(trimForStorage);
+        const cleanUnsent = unsentMessagesList.map(trimForStorage);
         recentMessagesList = cleanRecent;
         unsentMessagesList = cleanUnsent;
         chrome.storage.local.set(
@@ -1257,13 +1271,6 @@
       if (!blobUrl) return;
       if (!dataUrl) {
         dlog('BLOB-FETCH-MISS', '#e84118', 'MAIN fetch blob thất bại:', { blobUrl, error });
-        return;
-      }
-      if (dataUrl.length > MAX_MEDIA_BLOB_BYTES) {
-        dlog('BLOB-FETCH-MISS', '#fdcb6e', 'data-URL quá lớn, không lưu record:', {
-          blobUrl,
-          bytes: dataUrl.length
-        });
         return;
       }
       blobMediaFetched.set(blobUrl, dataUrl);
@@ -1783,9 +1790,8 @@
   function notifyArchiveCandidate(record, isNew, mediaOnly) {
     if (!record || !isNew || !isExtensionContextValid() || !chrome?.runtime?.sendMessage) return [];
     try {
-      const attachments = (record.attachments || [])
-        .filter((url) => typeof url === 'string' && url.length < 2000000)
-        .slice(0, 8);
+      // Không lọc theo độ dài: Telegram quyết định; record RAM giữ full bytes
+      const attachments = (record.attachments || []).slice(0, 8);
       chrome.runtime.sendMessage({
         type: 'ARCHIVE_RECORD',
         record: {
