@@ -330,6 +330,18 @@ function getAttachmentMediaType(url) {
   return 'image';
 }
 
+// Nhãn hiển thị cho link bài viết/video/reel được share qua Messenger
+function buildShareLinkAnchor(url) {
+  const linkEl = document.createElement('a');
+  linkEl.className = 'msg-share-link';
+  linkEl.href = url;
+  linkEl.target = '_blank';
+  linkEl.rel = 'noopener noreferrer';
+  linkEl.textContent = formatShareLinkLabel(url);
+  linkEl.title = url;
+  return linkEl;
+}
+
 function applyDownloadLink(linkEl, url) {
   const mediaType = getAttachmentMediaType(url);
   const ext = mediaType === 'audio' ? 'ogg' : mediaType === 'video' ? 'mp4' : 'webp';
@@ -857,8 +869,16 @@ function buildMessageCard(item, ts) {
     bubbleEl.hidden = false;
   }
 
+  const shareLink = typeof item.linkUrl === 'string' ? item.linkUrl.trim() : '';
+  if (shareLink) {
+    const bubbleEl = card.querySelector('.msg-bubble');
+    if (displayText) bubbleEl.appendChild(document.createElement('br'));
+    bubbleEl.appendChild(buildShareLinkAnchor(shareLink));
+    bubbleEl.hidden = false;
+  }
+
   const downloadBtn = card.querySelector('[data-action="download"]');
-  if (attachments.length > 0) {
+  if (attachments.length > 0 && !shareLink) {
     applyDownloadLink(downloadBtn, attachments[0]);
     downloadBtn.hidden = false;
     const mediaEl = card.querySelector('.msg-media');
@@ -954,6 +974,7 @@ function computeUnsentRenderSignature() {
         isSelf,
         item.text,
         getRecordAttachments(item),
+        item.linkUrl || '',
         item.anchorAboveText,
         getRecordTime(item),
         av

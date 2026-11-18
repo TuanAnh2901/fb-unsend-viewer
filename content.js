@@ -1723,6 +1723,7 @@
       threadId: resolvedThreadId,
       text: cleanMergedText,
       attachments: combinedAttachments,
+      linkUrl: msg.linkUrl || existing?.linkUrl || '',
       personName: resolvedPerson,
       threadName: bestThread,
       senderName: resolvedSenderName,
@@ -1965,6 +1966,7 @@
         threadId: resolvedThreadId,
         text: finalMergedText,
         attachments: mergedAttachments,
+        linkUrl: newRecord.linkUrl || existingItem.linkUrl || '',
         personName: bestPerson,
         threadName: bestThread,
         senderName: resolvedSenderName,
@@ -2101,7 +2103,7 @@
       ...(unsentData.attachments || [])
     ]);
 
-    if (!originalText && originalAttachments.length === 0) {
+    if (!originalText && originalAttachments.length === 0 && !existing?.linkUrl) {
       dlog('UNSENT-EVENT-NO-TEXT-YET', '#fbc531', 'Sự kiện gỡ chưa tìm thấy nội dung theo ID, kích hoạt quét Fiber + DOM:', {
         messageId: unsentData.messageId,
         disappearedCount: recentlyDisappearedMessages.length
@@ -2155,6 +2157,7 @@
       isSelf,
       text: originalText,
       attachments: originalAttachments,
+      linkUrl: existing?.linkUrl || '',
       senderId: existing?.senderId || unsentData.senderId || '',
       threadId: existing?.threadId || unsentData.threadId || '',
       personName: bestPerson,
@@ -2681,6 +2684,50 @@
     return '';
   }
 
+  function normalizeShareLink(href) {
+    if (!href || typeof href !== 'string') return '';
+    let raw = href.trim();
+    if (!raw || raw.startsWith('#') || raw.startsWith('javascript:')) return '';
+    try {
+      const u = new URL(raw, location.href);
+      const redirectTarget = u.searchParams.get('u');
+      if (redirectTarget && /(^|\.)facebook\.com$/i.test(u.hostname)) raw = redirectTarget;
+      const abs = new URL(raw, location.href).href;
+      return isFacebookShareLink(abs) ? abs : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function extractShareLinksFromRow(rowEl) {
+    const links = [];
+    if (!rowEl || !(rowEl instanceof HTMLElement)) return links;
+    rowEl.querySelectorAll('a[href]').forEach((anchorEl) => {
+      if (
+        anchorEl.closest(
+          '.fb-unsend-media-list, .fb-unsend-community-restored-list, .fb-unsend-inline-text'
+        )
+      ) {
+        return;
+      }
+      const link = normalizeShareLink(anchorEl.getAttribute('href'));
+      if (link && !links.includes(link)) links.push(link);
+    });
+    return links;
+  }
+
+  function buildShareLinkElement(url) {
+    const linkEl = document.createElement('a');
+    linkEl.className = 'fb-unsend-share-link';
+    linkEl.href = url;
+    linkEl.target = '_blank';
+    linkEl.rel = 'noopener noreferrer';
+    linkEl.textContent = formatShareLinkLabel(url);
+    linkEl.title = url;
+    linkEl.addEventListener('click', (e) => e.stopPropagation());
+    return linkEl;
+  }
+
   function analyzeChatRow(rowEl) {
     if (!rowEl || !(rowEl instanceof HTMLElement)) {
       return {
@@ -2699,7 +2746,9 @@
     const rowAvatarUrl = extractAvatarFromChatRow(rowEl, rowSenderName);
 
     const hasRestoredDomNodes = Array.from(
-      rowEl.querySelectorAll('.fb-unsend-inline-text, .fb-unsend-media-list')
+      rowEl.querySelectorAll(
+        '.fb-unsend-inline-text, .fb-unsend-share-link, .fb-unsend-media-list'
+      )
     ).some((el) => !el.closest('.fb-unsend-community-restored-list'));
     const currentFiberId = getRowMessageId(rowEl);
     const restoredMid = rowEl.dataset.fbUnsendRestoredMid || '';
@@ -2723,7 +2772,11 @@
         if (isMidChanged) {
           delete rowEl.dataset.fbUnsendMatchedId;
         }
-        rowEl.querySelectorAll('.fb-unsend-inline-text, .fb-unsend-media-list').forEach((n) => {
+        rowEl
+          .querySelectorAll(
+            '.fb-unsend-inline-text, .fb-unsend-share-link, .fb-unsend-media-list'
+          )
+          .forEach((n) => {
           if (!n.closest('.fb-unsend-community-restored-list')) {
             n.remove();
           }
@@ -3030,6 +3083,8 @@
       }
     }
 
+    const shareLinks = extractShareLinksFromRow(rowEl);
+
     return {
       isUnsentRow: false,
       alreadyRestored: false,
@@ -3038,6 +3093,7 @@
       unsentNoticeEl: null,
       text: texts.join('\n').trim(),
       attachments: sanitizeAttachmentsList(attachments),
+      shareLinks,
       rowSenderName,
       rowAvatarUrl,
       isSelf: detectRowIsSelf(rowEl, rowSenderName, unsupportedCardEl)
@@ -3215,7 +3271,7 @@
 
         const candidates = unsentMessagesList.filter((u) => {
           if (usedMessageIds.has(u.messageId)) return false;
-          if (!u.text && (!u.attachments || u.attachments.length === 0)) return false;
+          if (!u.text && (!u.attachments || u.attachments.length === 0) && !u.linkUrl) return false;
 
           if (u.unsentAt && u.unsentAt > maxRowFirstSeen + 3000) {
             return false;
@@ -3575,6 +3631,7 @@
           threadId: resolvedThreadId,
           text: analysis.text || safePrev?.text || '',
           attachments: cleanAttachments,
+          linkUrl: analysis.shareLinks?.[0] || safePrev?.linkUrl || '',
           personName,
           threadName: !isGenericSenderName(threadName) ? threadName : safePrev?.threadName || '',
           senderName: fullSenderName,
@@ -3623,6 +3680,9 @@
           safePrev &&
           record.attachments.length > 0 &&
           JSON.stringify(record.attachments) !== JSON.stringify(safePrev.attachments || []);
+        const linkUpgraded = Boolean(
+          safePrev && record.linkUrl && record.linkUrl !== (safePrev.linkUrl || '')
+        );
         const metaUpgraded = Boolean(
           safePrev &&
             ((record.personName && record.personName !== safePrev.personName) ||
@@ -3641,6 +3701,7 @@
           idUpgraded ||
           textUpgraded ||
           attachmentsUpgraded ||
+          linkUpgraded ||
           metaUpgraded ||
           storeNeedsEnrich
         ) {
@@ -3723,7 +3784,10 @@
           requireNameMatch = false,
           allowSameE2EEThreadFallback = true
         ) => {
-          if (!cand || (!cand.text && (!cand.attachments || cand.attachments.length === 0))) {
+          if (
+            !cand ||
+            (!cand.text && (!cand.attachments || cand.attachments.length === 0) && !cand.linkUrl)
+          ) {
             return false;
           }
           if (
@@ -3869,7 +3933,9 @@
 
         if (
           restored &&
-          (restored.text || (restored.attachments && restored.attachments.length > 0))
+          (restored.text ||
+            (restored.attachments && restored.attachments.length > 0) ||
+            restored.linkUrl)
         ) {
           dlog('RESTORE-HIT', '#00b894', `Khôi phục thành công dòng gỡ qua [${matchStrategy}]:`, {
             fiberId,
@@ -3883,7 +3949,7 @@
             isSelf: typeof restored.isSelf === 'boolean' ? restored.isSelf : isSelf,
             attachments: sanitizeAttachmentsList(restored.attachments)
           };
-          if (!cleanRestored.text && cleanRestored.attachments.length === 0) return;
+          if (!cleanRestored.text && cleanRestored.attachments.length === 0 && !cleanRestored.linkUrl) return;
 
           renderRestoredContentInDom(rowEl, noticeEl, cleanRestored);
 
@@ -4480,9 +4546,13 @@
   function renderRestoredContentInDom(rowEl, noticeEl, data) {
     if (!noticeEl) return;
     const cleanAttachments = sanitizeAttachmentsList(data.attachments);
+    const linkUrl = typeof data.linkUrl === 'string' ? data.linkUrl.trim() : '';
     const normalizedText = normalizeUnsupportedAttachmentText(data.text || '');
+    const isGenericMediaLabel = /^[🖼🎬]\s*\[(?:Ảnh|Video)\]$/u.test(normalizedText);
     const displayText =
-      normalizedText && !(isAttachmentFilenameText(normalizedText) && cleanAttachments.length > 0)
+      normalizedText &&
+      !(isAttachmentFilenameText(normalizedText) && cleanAttachments.length > 0) &&
+      !(linkUrl && isGenericMediaLabel)
         ? normalizedText
         : '';
 
@@ -4492,6 +4562,10 @@
         if (existingSpan && existingSpan.textContent !== displayText) {
           existingSpan.textContent = displayText;
         }
+      }
+      if (linkUrl && !noticeEl.querySelector('.fb-unsend-share-link')) {
+        noticeEl.appendChild(document.createTextNode(' '));
+        noticeEl.appendChild(buildShareLinkElement(linkUrl));
       }
       return;
     }
@@ -4506,17 +4580,24 @@
 
     const baseText = (noticeEl.textContent || '').trim().replace(/[:.\s]+$/, '');
 
-    if (displayText) {
+    if (displayText || linkUrl) {
       noticeEl.textContent = `${baseText}: `;
-      const contentSpan = document.createElement('span');
-      contentSpan.className = 'fb-unsend-inline-text';
-      contentSpan.textContent = displayText;
-      noticeEl.appendChild(contentSpan);
+      if (displayText) {
+        const contentSpan = document.createElement('span');
+        contentSpan.className = 'fb-unsend-inline-text';
+        contentSpan.textContent = displayText;
+        noticeEl.appendChild(contentSpan);
+        if (linkUrl) noticeEl.appendChild(document.createTextNode(' '));
+      }
+      if (linkUrl) {
+        noticeEl.appendChild(buildShareLinkElement(linkUrl));
+      }
     } else if (cleanAttachments.length > 0) {
       noticeEl.textContent = `${baseText}:`;
     }
 
-    if (cleanAttachments.length > 0) {
+    // Có link bài viết/reel thì hiện link thay cho ảnh thumbnail của card share
+    if (cleanAttachments.length > 0 && !linkUrl) {
       const mediaContainer = document.createElement('div');
       mediaContainer.className = 'fb-unsend-media-list';
       cleanAttachments.forEach((url) => {

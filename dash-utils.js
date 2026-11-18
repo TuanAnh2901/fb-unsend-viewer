@@ -65,6 +65,37 @@
     return null;
   }
 
+  // Link bài viết/video/reel được share qua Messenger (XMA story card)
+  const SHARE_LINK_REGEX =
+    /(?:facebook\.com\/(?:reel|watch|share|story|permalink|photo|posts|videos|groups\/[^/]+\/(?:posts|permalink))\b|fb\.watch\/)/i;
+
+  function isFacebookShareLink(url) {
+    return typeof url === 'string' && SHARE_LINK_REGEX.test(url);
+  }
+
+  function formatShareLinkLabel(url) {
+    try {
+      const u = new URL(url);
+      const path = u.pathname.replace(/\/+$/, '');
+      const short = `${u.hostname.replace(/^www\./, '')}${path}`;
+      if (/\/reel\//i.test(path)) return `▶ Reel · ${short}`;
+      if (/\/watch|\/videos?\//i.test(path)) return `▶ Video · ${short}`;
+      return `🔗 ${short}`;
+    } catch (_) {
+      return url;
+    }
+  }
+
+  // Expose as globals (top-level function names preserved for callers).
+  self.isFacebookShareLink = isFacebookShareLink;
+  self.formatShareLinkLabel = formatShareLinkLabel;
+  if (typeof window !== 'undefined') {
+    window.isFacebookShareLink = isFacebookShareLink;
+    window.formatShareLinkLabel = formatShareLinkLabel;
+  }
+  try { globalThis.isFacebookShareLink = isFacebookShareLink; } catch (_) {}
+  try { globalThis.formatShareLinkLabel = formatShareLinkLabel; } catch (_) {}
+
   // Expose as globals (top-level function names preserved for callers).
   self.isDashMpdXmlString = isDashMpdXmlString;
   self.extractDashMpdVideoUrl = extractDashMpdVideoUrl;

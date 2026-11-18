@@ -110,6 +110,7 @@ Renaming a `type` or payload field means editing **both** sides plus §7's popup
 | `messageId`, `originalMessageId`, `revokeMessageId`, `fiberMsgId` | identity aliases; only `mid.$…`/`wmid.`/`otid.`/E2EE ids are authoritative (`content.js:100`) |
 | `isSelf`, `senderId`, `threadId` | who/where |
 | `text`, `attachments[]`, `avatarUrl` | content; images are inline WebP data URLs (§6) |
+| `linkUrl` | link bài viết/video/reel khi message là share XMA (`facebook.com/reel\|watch\|share\|posts…`, `fb.watch`); render link thay cho thumbnail card |
 | `personName`, `threadName`, `senderName` | display names |
 | `anchorAboveText`, `anchorAboveSender`, `anchorAboveIsSelf` | the normal row directly above the unsent one (§5) |
 | `timestamp`, `unsentAt`, `updatedAt`, `rowIndex`, `isUnsent` | ordering + matching |
