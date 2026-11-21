@@ -136,17 +136,23 @@ function sanitizePopupRecord(item) {
   let changed = false;
   const rawAttachments = Array.isArray(item.attachments) ? item.attachments : [];
   let cleanAttachments = [];
+  const seenKeys = new Set();
   for (const rawUrl of rawAttachments) {
     if (!rawUrl || typeof rawUrl !== 'string') continue;
+    let candidate = rawUrl;
     if (isDashMpdXmlString(rawUrl)) {
       changed = true;
-      const extracted = extractDashMpdVideoUrl(rawUrl);
-      if (extracted && !cleanAttachments.includes(extracted)) {
-        cleanAttachments.push(extracted);
-      }
-    } else if (!cleanAttachments.includes(rawUrl)) {
-      cleanAttachments.push(rawUrl);
+      candidate = extractDashMpdVideoUrl(rawUrl);
     }
+    if (!candidate || typeof candidate !== 'string' || isDashMpdXmlString(candidate)) continue;
+    // Cùng ảnh CDN với query khác nhau → chỉ giữ bản đầu
+    const key = canonicalAttachmentKey(candidate);
+    if (seenKeys.has(key)) {
+      changed = true;
+      continue;
+    }
+    seenKeys.add(key);
+    cleanAttachments.push(candidate);
   }
 
   let cleanText = typeof item.text === 'string' ? item.text : '';
@@ -194,11 +200,14 @@ function sanitizePopupRecord(item) {
 function getRecordAttachments(item) {
   const raw = Array.isArray(item.attachments) ? item.attachments.filter(Boolean) : [];
   let out = [];
+  const seenKeys = new Set();
   for (const u of raw) {
     const clean = isDashMpdXmlString(u) ? extractDashMpdVideoUrl(u) : u;
-    if (clean && !isDashMpdXmlString(clean) && !out.includes(clean)) {
-      out.push(clean);
-    }
+    if (!clean || isDashMpdXmlString(clean)) continue;
+    const key = canonicalAttachmentKey(clean);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    out.push(clean);
   }
   if (
     item.text &&
@@ -206,7 +215,7 @@ function getRecordAttachments(item) {
     !out.some(u => getAttachmentMediaType(u) === 'video')
   ) {
     const fromText = extractDashMpdVideoUrl(item.text);
-    if (fromText && !out.includes(fromText)) {
+    if (fromText && !seenKeys.has(canonicalAttachmentKey(fromText))) {
       out.unshift(fromText);
     }
   }

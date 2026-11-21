@@ -86,7 +86,23 @@
     }
   }
 
+  // CDN Facebook trả cùng một file qua nhiều biến thể query (?stp=dst-webp…, _nc_cat=…).
+  // Bỏ query/hash để gộp bản sao; data: URL giữ nguyên vì nội dung khác nhau.
+  function canonicalAttachmentKey(url) {
+    if (typeof url !== 'string') return '';
+    const trimmed = url.trim();
+    if (!/^https?:\/\//i.test(trimmed)) return trimmed;
+    try {
+      const u = new URL(trimmed);
+      return u.pathname || trimmed;
+    } catch (_) {
+      return trimmed.split(/[?#]/)[0];
+    }
+  }
+
   // Expose as globals (top-level function names preserved for callers).
+  self.canonicalAttachmentKey = canonicalAttachmentKey;
+  try { globalThis.canonicalAttachmentKey = canonicalAttachmentKey; } catch (_) {}
   self.isFacebookShareLink = isFacebookShareLink;
   self.formatShareLinkLabel = formatShareLinkLabel;
   if (typeof window !== 'undefined') {

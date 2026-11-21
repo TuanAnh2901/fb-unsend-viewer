@@ -313,6 +313,7 @@
     if (!Array.isArray(attachments)) return [];
     const valid = [];
     const keptImageSignatures = [];
+    const keptKeys = new Set();
     for (const rawUrl of attachments) {
       if (!rawUrl || typeof rawUrl !== 'string') continue;
       const url = isDashMpdXmlString(rawUrl) ? extractDashMpdVideoUrl(rawUrl) : rawUrl;
@@ -330,7 +331,10 @@
       ) {
         continue;
       }
-      if (!valid.includes(url)) {
+      // Cùng 1 ảnh CDN có thể vào record 2 lần với query khác nhau → gộp theo path
+      const key = canonicalAttachmentKey(url);
+      if (!keptKeys.has(key)) {
+        keptKeys.add(key);
         valid.push(url);
       }
     }
@@ -1784,8 +1788,9 @@
   // Key gọn để so sánh attachment (data-URL dài hàng trăm KB, không snapshot nguyên).
   function attachmentKey(url) {
     if (typeof url !== 'string') return '';
-    if (url.length <= 300) return url;
-    return url.length + ':' + url.slice(0, 24) + ':' + url.slice(-24);
+    const canonical = canonicalAttachmentKey(url);
+    if (canonical.length <= 300) return canonical;
+    return canonical.length + ':' + canonical.slice(0, 24) + ':' + canonical.slice(-24);
   }
 
   function notifyArchiveCandidate(record, isNew, mediaOnly) {
