@@ -1,0 +1,3 @@
+# Keep workflow files LF so CI parsing stays consistent
+*.yml text eol=lf
+*.yaml text eol=lf

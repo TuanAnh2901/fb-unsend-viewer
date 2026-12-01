@@ -1,0 +1,143 @@
+name: Build extension package
+
+on:
+  push:
+    branches: [main, dev]
+    paths-ignore:
+      - '**.md'
+      - '.github/ISSUE_TEMPLATE/**'
+  schedule:
+    # Every Monday 00:00 UTC (07:00 Vietnam time)
+    - cron: '0 0 * * 1'
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Validate and package
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+      zip: ${{ steps.pack.outputs.zip }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Validate manifest.json
+        run: |
+          node -e '
+            const fs = require("fs");
+            const m = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+            const required = ["manifest_version", "name", "version", "background", "action", "content_scripts"];
+            for (const key of required) {
+              if (m[key] === undefined) throw new Error("manifest.json missing field: " + key);
+            }
+            if (m.manifest_version !== 3) throw new Error("expected manifest_version 3");
+            const referenced = [
+              m.background.service_worker,
+              m.action.default_popup,
+              ...Object.values(m.icons || {}),
+              ...Object.values(m.action.default_icon || {}),
+              ...m.content_scripts.flatMap((cs) => [...(cs.js || []), ...(cs.css || [])]),
+            ];
+            for (const file of referenced) {
+              if (file && !fs.existsSync(file)) throw new Error("missing referenced file: " + file);
+            }
+            console.log("manifest.json OK - " + m.name + " v" + m.version);
+          '
+
+      - name: Syntax check JavaScript
+        run: |
+          set -euo pipefail
+          for file in *.js; do
+            node --check "$file"
+            echo "OK $file"
+          done
+
+      - name: Stage dist directory
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp manifest.json background.js content.js injected.js \
+             popup.html popup.css popup.js styles.css README.md LICENSE dist/
+          cp -r icons fonts dist/
+          rm -f dist/icons/logo.svg
+          find dist -type f | sort
+
+      - name: Package zip
+        id: pack
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./manifest.json').version")
+          ZIP="fb-unsend-viewer-v${VERSION}.zip"
+          (cd dist && zip -r -q "$ZIP" . -x '*.zip')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "zip=dist/$ZIP" >> "$GITHUB_OUTPUT"
+          echo "Built dist/$ZIP ($(stat -c%s "dist/$ZIP") bytes)"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fb-unsend-viewer-v${{ steps.pack.outputs.version }}
+          path: ${{ steps.pack.outputs.zip }}
+          if-no-files-found: error
+          retention-days: 30
+
+  # Publishes the zip as a GitHub Release when a tag is pushed or a release is published.
+  release:
+    name: Attach zip to release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'release'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          pattern: fb-unsend-viewer-*
+          path: dist
+          merge-multiple: true
+
+      - name: Upload to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
+          fail_on_unmatched_files: true
+
+  # Weekly/dispatch runs refresh a rolling "latest-build" prerelease so the newest zip is always downloadable.
+  publish-latest:
+    name: Refresh rolling latest-build release
+    needs: build
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          pattern: fb-unsend-viewer-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish rolling release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release delete latest-build --yes --cleanup-tag 2>/dev/null || true
+          gh release create latest-build dist/*.zip \
+            --title "Latest build ($(date -u +%Y-%m-%d))" \
+            --notes "Automated weekly build from ${GITHUB_SHA}." \
+            --prerelease
