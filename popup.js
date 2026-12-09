@@ -45,6 +45,7 @@ function cacheDom() {
   dom.tabCounts = dom.filterTabs.querySelectorAll('.tab-count');
 
   dom.exportBtn = document.getElementById('export-btn');
+  dom.settingsBtn = document.getElementById('settings-btn');
   dom.importBtn = document.getElementById('import-btn');
   dom.importFileInput = document.getElementById('import-file-input');
   dom.clearAllBtn = document.getElementById('clear-all-btn');
@@ -58,6 +59,7 @@ function cacheDom() {
   dom.footerInfo = document.getElementById('footer-info');
   dom.versionTag = document.getElementById('version-tag');
   dom.debugBtn = document.getElementById('debug-btn');
+  dom.copyAllBtn = document.getElementById('copy-all-btn');
 
   dom.updateBanner = document.getElementById('update-banner');
   dom.updateBannerTitle = document.getElementById('update-banner-title');
@@ -123,55 +125,7 @@ function parseRecordNames(item) {
   return { person, thread, isSelf };
 }
 
-function isDashMpdXmlString(text) {
-  if (!text || typeof text !== 'string') return false;
-  const trimmed = text.trim();
-  return (
-    /^<\?xml\b/i.test(trimmed) ||
-    /^<MPD\b/i.test(trimmed) ||
-    trimmed.includes('urn:mpeg:dash:schema:mpd')
-  );
-}
-
-function extractDashMpdVideoUrl(text) {
-  if (!text || typeof text !== 'string') return null;
-  const trimmed = text.trim();
-  if (!isDashMpdXmlString(trimmed) || !trimmed.includes('<BaseURL>')) return null;
-
-  let bestVideoUrl = null;
-  let bestBandwidth = -1;
-  let fallbackUrl = null;
-
-  const repRegex = /<Representation\b([^>]*)>[\s\S]*?<BaseURL>([\s\S]*?)<\/BaseURL>/gi;
-  let match;
-  while ((match = repRegex.exec(trimmed)) !== null) {
-    const attrs = match[1] || '';
-    const rawUrl = (match[2] || '').trim().replace(/&amp;/g, '&');
-    if (!/^https?:\/\//i.test(rawUrl)) continue;
-    if (!fallbackUrl) fallbackUrl = rawUrl;
-
-    const isAudio = /mimeType=["']audio\//i.test(attrs);
-    const isVideo = /mimeType=["']video\//i.test(attrs) || !isAudio;
-    if (isVideo) {
-      const bwMatch = attrs.match(/bandwidth=["'](\d+)["']/i);
-      const bw = bwMatch ? parseInt(bwMatch[1], 10) : 0;
-      if (bw >= bestBandwidth) {
-        bestBandwidth = bw;
-        bestVideoUrl = rawUrl;
-      }
-    }
-  }
-
-  if (bestVideoUrl) return bestVideoUrl;
-  if (fallbackUrl) return fallbackUrl;
-
-  const baseMatch = trimmed.match(/<BaseURL>([\s\S]*?)<\/BaseURL>/i);
-  if (baseMatch && baseMatch[1]) {
-    const url = baseMatch[1].trim().replace(/&amp;/g, '&');
-    if (/^https?:\/\//i.test(url)) return url;
-  }
-  return null;
-}
+// isDashMpdXmlString / extractDashMpdVideoUrl → dash-utils.js (shared)
 
 function isDashStreamVideoUrl(url) {
   return typeof url === 'string' && /[?&]efg=eyJ2ZW5jb2RlX3RhZyI6ImRhc2hf/i.test(url);
@@ -182,17 +136,23 @@ function sanitizePopupRecord(item) {
   let changed = false;
   const rawAttachments = Array.isArray(item.attachments) ? item.attachments : [];
   let cleanAttachments = [];
+  const seenKeys = new Set();
   for (const rawUrl of rawAttachments) {
     if (!rawUrl || typeof rawUrl !== 'string') continue;
+    let candidate = rawUrl;
     if (isDashMpdXmlString(rawUrl)) {
       changed = true;
-      const extracted = extractDashMpdVideoUrl(rawUrl);
-      if (extracted && !cleanAttachments.includes(extracted)) {
-        cleanAttachments.push(extracted);
-      }
-    } else if (!cleanAttachments.includes(rawUrl)) {
-      cleanAttachments.push(rawUrl);
+      candidate = extractDashMpdVideoUrl(rawUrl);
     }
+    if (!candidate || typeof candidate !== 'string' || isDashMpdXmlString(candidate)) continue;
+    // Cùng ảnh CDN với query khác nhau → chỉ giữ bản đầu
+    const key = canonicalAttachmentKey(candidate);
+    if (seenKeys.has(key)) {
+      changed = true;
+      continue;
+    }
+    seenKeys.add(key);
+    cleanAttachments.push(candidate);
   }
 
   let cleanText = typeof item.text === 'string' ? item.text : '';
@@ -240,11 +200,14 @@ function sanitizePopupRecord(item) {
 function getRecordAttachments(item) {
   const raw = Array.isArray(item.attachments) ? item.attachments.filter(Boolean) : [];
   let out = [];
+  const seenKeys = new Set();
   for (const u of raw) {
     const clean = isDashMpdXmlString(u) ? extractDashMpdVideoUrl(u) : u;
-    if (clean && !isDashMpdXmlString(clean) && !out.includes(clean)) {
-      out.push(clean);
-    }
+    if (!clean || isDashMpdXmlString(clean)) continue;
+    const key = canonicalAttachmentKey(clean);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    out.push(clean);
   }
   if (
     item.text &&
@@ -252,7 +215,7 @@ function getRecordAttachments(item) {
     !out.some(u => getAttachmentMediaType(u) === 'video')
   ) {
     const fromText = extractDashMpdVideoUrl(item.text);
-    if (fromText && !out.includes(fromText)) {
+    if (fromText && !seenKeys.has(canonicalAttachmentKey(fromText))) {
       out.unshift(fromText);
     }
   }
@@ -374,6 +337,18 @@ function getAttachmentMediaType(url) {
     return 'video';
   }
   return 'image';
+}
+
+// Nhãn hiển thị cho link bài viết/video/reel được share qua Messenger
+function buildShareLinkAnchor(url) {
+  const linkEl = document.createElement('a');
+  linkEl.className = 'msg-share-link';
+  linkEl.href = url;
+  linkEl.target = '_blank';
+  linkEl.rel = 'noopener noreferrer';
+  linkEl.textContent = formatShareLinkLabel(url);
+  linkEl.title = url;
+  return linkEl;
 }
 
 function applyDownloadLink(linkEl, url) {
@@ -513,12 +488,43 @@ function buildEmptyState(isFiltering) {
   return empty;
 }
 
+// URL trông giống video nhưng thiếu marker rõ ràng (vd link lookaside/fbsbx,
+// scontent không đuôi file): <img> tải lỗi thì thử vẽ <video> thay vì giấu luôn.
+function looksLikeVideoUrl(url) {
+  const clean = String(url || '');
+  return /(videoclip|video_clip|\/t42\.|https?:\/\/video[a-z0-9.-]*\.fbcdn\.net|fbsbx\.com|lookaside|mime=video|(\.mp4|\.mov|\.webm|\.m4v|\.ogv)(\?|#|$))/i.test(
+    clean
+  );
+}
+
+function buildVideoEl(url, onExpired) {
+  const video = document.createElement('video');
+  video.controls = true;
+  video.preload = 'metadata';
+  video.playsInline = true;
+  video.src = url;
+  video.className = 'media-video';
+  video.addEventListener('error', function () {
+    const fallback = document.createElement('div');
+    fallback.className = 'media-expired-notice';
+    fallback.textContent = '🎬 Video không còn khả dụng (liên kết trên máy chủ Facebook đã hết hạn)';
+    video.replaceWith(fallback);
+    if (typeof onExpired === 'function') onExpired(url);
+  });
+  return video;
+}
+
 function buildMediaThumb(url) {
   const thumb = cloneTemplate('mediaThumbTemplate');
   const img = thumb.querySelector('img');
   img.src = url;
   img.addEventListener('error', function () {
-    thumb.remove();
+    // Ảnh hỏng mà URL giống video (sai phân loại) → thử <video>, đừng giấu luôn.
+    if (looksLikeVideoUrl(url)) {
+      thumb.replaceWith(buildVideoEl(url));
+    } else {
+      thumb.remove();
+    }
   });
   thumb.addEventListener('click', function () {
     openLightbox(url);
@@ -544,20 +550,7 @@ function buildMediaItem(url, onExpired) {
     return audio;
   }
   if (mediaType === 'video') {
-    const video = document.createElement('video');
-    video.controls = true;
-    video.preload = 'metadata';
-    video.playsInline = true;
-    video.src = url;
-    video.className = 'media-video';
-    video.addEventListener('error', function () {
-      const fallback = document.createElement('div');
-      fallback.className = 'media-expired-notice';
-      fallback.textContent = '🎬 Video không còn khả dụng (liên kết trên máy chủ Facebook đã hết hạn)';
-      video.replaceWith(fallback);
-      if (typeof onExpired === 'function') onExpired(url);
-    });
-    return video;
+    return buildVideoEl(url, onExpired);
   }
   return buildMediaThumb(url);
 }
@@ -885,8 +878,16 @@ function buildMessageCard(item, ts) {
     bubbleEl.hidden = false;
   }
 
+  const shareLink = typeof item.linkUrl === 'string' ? item.linkUrl.trim() : '';
+  if (shareLink) {
+    const bubbleEl = card.querySelector('.msg-bubble');
+    if (displayText) bubbleEl.appendChild(document.createElement('br'));
+    bubbleEl.appendChild(buildShareLinkAnchor(shareLink));
+    bubbleEl.hidden = false;
+  }
+
   const downloadBtn = card.querySelector('[data-action="download"]');
-  if (attachments.length > 0) {
+  if (attachments.length > 0 && !shareLink) {
     applyDownloadLink(downloadBtn, attachments[0]);
     downloadBtn.hidden = false;
     const mediaEl = card.querySelector('.msg-media');
@@ -982,6 +983,7 @@ function computeUnsentRenderSignature() {
         isSelf,
         item.text,
         getRecordAttachments(item),
+        item.linkUrl || '',
         item.anchorAboveText,
         getRecordTime(item),
         av
@@ -1383,8 +1385,92 @@ function bindEvents() {
   });
 
   dom.exportBtn.addEventListener('click', exportBackupJson);
+  if (dom.settingsBtn) {
+    dom.settingsBtn.addEventListener('click', function () {
+      chrome.runtime.openOptionsPage();
+    });
+  }
+
+  // Nút tắt archive: ZIP về máy / up WebDAV.
+  const quickZipBtn = document.getElementById('quick-zip-btn');
+  const quickWebdavBtn = document.getElementById('quick-webdav-btn');
+  const archiveStatus = document.getElementById('archive-status');
+
+  function sendArchive(type, payload) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(Object.assign({ type }, payload || {}), (resp) => {
+          resolve(resp || { ok: false, error: chrome.runtime.lastError?.message || 'Không có phản hồi' });
+        });
+      } catch (err) {
+        resolve({ ok: false, error: String(err?.message || err) });
+      }
+    });
+  }
+
+  function setArchiveStatus(text) {
+    if (archiveStatus) archiveStatus.textContent = text;
+  }
+
+  async function runQuickArchive(label, needsWebdav) {
+    if (!quickZipBtn || !quickWebdavBtn) return;
+    if (needsWebdav) {
+      try {
+        const res = await chrome.storage.local.get('fb_archive_settings_v1');
+        const up = res?.fb_archive_settings_v1?.upload || {};
+        if (!up.enabled || !up.webdav?.url) {
+          setArchiveStatus('Chưa cấu hình WebDAV — mở Cài đặt.');
+          chrome.runtime.openOptionsPage();
+          return;
+        }
+      } catch (_) {}
+    }
+    quickZipBtn.disabled = true;
+    quickWebdavBtn.disabled = true;
+    setArchiveStatus(label + '…');
+    const resp = await sendArchive('ARCHIVE_RUN_EXPORT', { mode: 'full' });
+    quickZipBtn.disabled = false;
+    quickWebdavBtn.disabled = false;
+    if (resp.ok) {
+      const r = resp.result || {};
+      setArchiveStatus(
+        resp.isEmpty || !r.exported
+          ? 'Không có tin mới cần xuất.'
+          : `Xong: ${r.exported || 0} tin, ${r.parts || 0} phần.`
+      );
+    } else {
+      setArchiveStatus('Lỗi: ' + (resp.error || 'không rõ'));
+    }
+  }
+
+  if (quickZipBtn) {
+    quickZipBtn.addEventListener('click', () => runQuickArchive('Đang đóng gói ZIP', false));
+  }
+  if (quickWebdavBtn) {
+    quickWebdavBtn.addEventListener('click', () => runQuickArchive('Đang xuất + up WebDAV', true));
+  }
   if (dom.debugBtn) {
     dom.debugBtn.addEventListener('click', exportDebugReport);
+  }
+  if (dom.copyAllBtn) {
+    dom.copyAllBtn.addEventListener('click', function () {
+      const keyword = (dom.searchInput.value || '').trim().toLowerCase();
+      const baseItems = appState.unsentMessages.filter(
+        (item) => matchesSelectedThread(item, appState.threadFilter) && matchesKeyword(item, keyword)
+      );
+      const visibleItems = baseItems.filter((item) => matchesTabFilter(item, appState.tabFilter));
+      const text = visibleItems
+        .map((item) => {
+          const who = item.isSelf ? 'Bạn' : item.personName || item.senderName || 'Ai đó';
+          const t = item.text || '';
+          const ts = new Date(getRecordTime(item)).toLocaleString('vi-VN');
+          return `[${ts}] ${who}: ${t}`;
+        })
+        .join('\n');
+      navigator.clipboard.writeText(text).then(function () {
+        showStatus('Đã sao chép ' + visibleItems.length + ' tin');
+      });
+    });
   }
   if (dom.versionTag) {
     dom.versionTag.addEventListener('click', function () {
@@ -1548,7 +1634,7 @@ function isNewerVersion(remoteVer, localVer) {
 }
 
 function renderUpdateState(updateInfo) {
-  let currentVer = '1.2.5';
+  let currentVer = '1.3.0';
   try {
     currentVer = chrome.runtime.getManifest().version || currentVer;
   } catch (_) {}
@@ -1590,7 +1676,7 @@ function checkUpdateFromPopup(manual = false) {
     const info = resp?.info;
     renderUpdateState(info);
     if (manual) {
-      let currentVer = '1.2.5';
+      let currentVer = '1.3.0';
       try {
         currentVer = chrome.runtime.getManifest().version || currentVer;
       } catch (_) {}

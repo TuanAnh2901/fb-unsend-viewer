@@ -42,6 +42,14 @@
   white-space: pre-wrap;
 }
 
+/* Link bài viết/video/reel share qua Messenger: hiện link thay cho ảnh card */
+.fb-unsend-share-link {
+  font-weight: 600 !important;
+  color: #0068ff !important;
+  text-decoration: underline !important;
+  word-break: break-all;
+}
+
 .fb-unsend-media-list {
   display: flex;
   flex-wrap: wrap;

@@ -7,6 +7,7 @@ on:
     paths-ignore:
       - '**.md'
       - '.github/ISSUE_TEMPLATE/**'
+      - 'dist/**'
   schedule:
     # Every Monday 00:00 UTC (07:00 Vietnam time)
     - cron: '0 0 * * 1'
@@ -38,57 +39,75 @@ jobs:
         with:
           node-version: 20
 
-      - name: Validate manifest.json
+      - name: Stage package directory
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          rm -rf package
+          mkdir -p package
+          cp manifest.json *.js *.html *.css package/
+          cp README.md LICENSE package/
+          [ -d icons ] && cp -r icons package/
+          [ -d fonts ] && cp -r fonts package/
+          rm -f package/icons/logo.svg
+          echo "Staged files:"
+          find package -type f | sort
+
+      - name: Validate manifest and references
         run: |
           node -e '
             const fs = require("fs");
-            const m = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+            const path = require("path");
+            const dir = "package";
+            const m = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8"));
             const required = ["manifest_version", "name", "version", "background", "action", "content_scripts"];
             for (const key of required) {
               if (m[key] === undefined) throw new Error("manifest.json missing field: " + key);
             }
             if (m.manifest_version !== 3) throw new Error("expected manifest_version 3");
-            const referenced = [
+            const referenced = new Set([
               m.background.service_worker,
               m.action.default_popup,
+              m.options_ui && m.options_ui.page,
               ...Object.values(m.icons || {}),
               ...Object.values(m.action.default_icon || {}),
               ...m.content_scripts.flatMap((cs) => [...(cs.js || []), ...(cs.css || [])]),
-            ];
+              ...(m.web_accessible_resources || []).flatMap((w) => w.resources || []),
+            ].filter(Boolean));
             for (const file of referenced) {
-              if (file && !fs.existsSync(file)) throw new Error("missing referenced file: " + file);
+              if (!fs.existsSync(path.join(dir, file))) throw new Error("manifest references missing file: " + file);
             }
-            console.log("manifest.json OK - " + m.name + " v" + m.version);
+            for (const html of fs.readdirSync(dir).filter((f) => f.endsWith(".html"))) {
+              const src = fs.readFileSync(path.join(dir, html), "utf8");
+              const refs = [...src.matchAll(/(?:src|href)="([^"]+)"/g)].map((x) => x[1])
+                .filter((r) => !/^(https?:|data:|#|\/)/.test(r));
+              for (const ref of refs) {
+                const target = ref.split("?")[0].split("#")[0];
+                if (!fs.existsSync(path.join(dir, target))) throw new Error(html + " references missing file: " + target);
+              }
+            }
+            console.log("manifest.json OK - " + m.name + " v" + m.version + " (" + referenced.size + " references checked)");
           '
 
       - name: Syntax check JavaScript
         run: |
           set -euo pipefail
-          for file in *.js; do
+          for file in package/*.js; do
             node --check "$file"
             echo "OK $file"
           done
-
-      - name: Stage dist directory
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          cp manifest.json background.js content.js injected.js \
-             popup.html popup.css popup.js styles.css README.md LICENSE dist/
-          cp -r icons fonts dist/
-          rm -f dist/icons/logo.svg
-          find dist -type f | sort
 
       - name: Package zip
         id: pack
         run: |
           set -euo pipefail
-          VERSION=$(node -p "require('./manifest.json').version")
+          VERSION=$(node -p "require('./package/manifest.json').version")
           ZIP="fb-unsend-viewer-v${VERSION}.zip"
-          (cd dist && zip -r -q "$ZIP" . -x '*.zip')
+          (cd package && zip -r -q "$ZIP" . -x '*.zip')
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "zip=dist/$ZIP" >> "$GITHUB_OUTPUT"
-          echo "Built dist/$ZIP ($(stat -c%s "dist/$ZIP") bytes)"
+          echo "zip=package/$ZIP" >> "$GITHUB_OUTPUT"
+          echo "Built package/$ZIP ($(stat -c%s "package/$ZIP") bytes)"
+          unzip -l "package/$ZIP"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

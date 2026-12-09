@@ -12,6 +12,16 @@
   const STORAGE_KEY_TOAST_ENABLED = 'fb_unsend_toast_enabled';
   const STORAGE_KEY_ORPHANED_BRIDGE = 'fb_unsend_orphaned_bridge_v1';
   const MAX_STORED_MESSAGES = 500;
+  // Data-URL attachment vượt ngưỡng này KHÔNG được ghi vào chrome.storage (quota
+  // tổng ~10MB) nhưng vẫn sống trong RAM để Telegram/archive nhận full.
+  const MAX_MEDIA_BLOB_BYTES = 3000000;
+
+  // Ảnh khôi phục giữ nguyên độ phân giải gốc của ảnh trong khung chat (trước đây cap 360px
+  // nên ảnh lưu lại bị mờ/nhỏ). Chỉ chặn ảnh cực lớn và ảnh nặng để storage không phình.
+  // Có thể chỉnh trong Options (media.imageMaxDim / imageQuality).
+  let cachedImageMaxDim = 2048;
+  let cachedImageQuality = 0.92;
+  const MAX_CACHED_IMAGE_BYTES = 1200000; // ~900KB nhị phân sau base64
 
   // Tùy chọn hiện thông báo ở góc màn hình (bật/tắt từ popup), mặc định bật
   let isToastEnabled = true;
@@ -252,20 +262,79 @@
     return typeof url === 'string' && /[?&]efg=eyJ2ZW5jb2RlX3RhZyI6ImRhc2hf/i.test(url);
   }
 
+  // Chữ ký ảnh (aspect + hash 8x8) để một tin nhắn không hiện 2 lần cùng một ảnh khi
+  // ảnh được chụp lại ở 2 độ phân giải/URL khác nhau.
+  const imageSignatureByUrl = new Map();
+
+  function imageSignatureFrom(source, w, h) {
+    try {
+      const small = document.createElement('canvas');
+      small.width = 8;
+      small.height = 8;
+      const sctx = small.getContext('2d');
+      sctx.drawImage(source, 0, 0, 8, 8);
+      const data = sctx.getImageData(0, 0, 8, 8).data;
+      let bits = '';
+      for (let i = 0; i < data.length; i += 4) {
+        bits += data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114 >= 128 ? '1' : '0';
+      }
+      return h ? `${(w / h).toFixed(2)}|${bits}` : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function computeImageSignature(canvas) {
+    return imageSignatureFrom(canvas, canvas.width, canvas.height);
+  }
+
+  function renderImageSignature(imgEl) {
+    if (imgEl.dataset.fbUnsendSignature) return imgEl.dataset.fbUnsendSignature;
+    if (!imgEl.complete || !imgEl.naturalWidth) return '';
+    const signature = imageSignatureFrom(imgEl, imgEl.naturalWidth, imgEl.naturalHeight);
+    if (signature) imgEl.dataset.fbUnsendSignature = signature;
+    return signature;
+  }
+
+  function isSimilarImageSignature(a, b) {
+    if (!a || !b) return false;
+    const [aspectA, bitsA] = a.split('|');
+    const [aspectB, bitsB] = b.split('|');
+    if (!bitsA || !bitsB || bitsA.length !== bitsB.length) return false;
+    if (Math.abs(parseFloat(aspectA) - parseFloat(aspectB)) > 0.02) return false;
+    let diff = 0;
+    for (let i = 0; i < bitsA.length; i++) {
+      if (bitsA[i] !== bitsB[i] && ++diff > 6) return false;
+    }
+    return true;
+  }
+
   function sanitizeAttachmentsList(attachments) {
     if (!Array.isArray(attachments)) return [];
     const valid = [];
+    const keptImageSignatures = [];
+    const keptKeys = new Set();
     for (const rawUrl of attachments) {
       if (!rawUrl || typeof rawUrl !== 'string') continue;
       const url = isDashMpdXmlString(rawUrl) ? extractDashMpdVideoUrl(rawUrl) : rawUrl;
       if (!url || typeof url !== 'string' || isDashMpdXmlString(url)) continue;
+      if (url.startsWith('data:image/')) {
+        const signature = imageSignatureByUrl.get(url);
+        if (signature && keptImageSignatures.some((s) => isSimilarImageSignature(s, signature))) {
+          continue;
+        }
+        if (signature) keptImageSignatures.push(signature);
+      }
       if (
         url.includes('/messaging/lightspeed/media_fallback/') ||
         /\/t39\.30808-1\/|p50x50|p100x100|s100x100|p60x60|p40x40|dst-jpg_s\d+x\d+/i.test(url)
       ) {
         continue;
       }
-      if (!valid.includes(url)) {
+      // Cùng 1 ảnh CDN có thể vào record 2 lần với query khác nhau → gộp theo path
+      const key = canonicalAttachmentKey(url);
+      if (!keptKeys.has(key)) {
+        keptKeys.add(key);
         valid.push(url);
       }
     }
@@ -703,6 +772,7 @@
     return false;
   }
 
+  // Định nghĩa local (không phụ thuộc dash-utils load-order trong isolated world).
   function isDashMpdXmlString(text) {
     if (!text || typeof text !== 'string') return false;
     const trimmed = text.trim();
@@ -867,7 +937,7 @@
       chrome.storage.local.remove(['fb_captured_messages_v1', 'fb_unsent_messages_v1']);
 
       chrome.storage.local.get(
-        [STORAGE_KEY_MESSAGES, STORAGE_KEY_UNSENT, STORAGE_KEY_CLEANED_FLAG, STORAGE_KEY_TOAST_ENABLED],
+        [STORAGE_KEY_MESSAGES, STORAGE_KEY_UNSENT, STORAGE_KEY_CLEANED_FLAG, STORAGE_KEY_TOAST_ENABLED, 'fb_repair_done_v1'],
         (res) => {
           if (!isExtensionContextValid() || !res) return;
           isToastEnabled = res[STORAGE_KEY_TOAST_ENABLED] !== false;
@@ -1039,8 +1109,9 @@
                 }
               }
             }
-            if (repairPollutedIdsAndAvatarsInLists()) {
-              needsResave = true;
+            if (!res['fb_repair_done_v1']) {
+              if (repairPollutedIdsAndAvatarsInLists()) needsResave = true;
+              chrome.storage.local.set({ fb_repair_done_v1: true });
             }
             dlog('STORAGE-LOADED', '#00cec9', {
               capturedCount: recentMessagesList.length,
@@ -1118,12 +1189,23 @@
         saveOrphanedBridgeToLocalStorage();
         return;
       }
+      // Bản lưu storage bỏ attachment quá nặng (RAM vẫn giữ full cho Telegram/archive)
+      const trimForStorage = (r) => {
+        const clean = stripDomReferences(r);
+        if (Array.isArray(clean.attachments)) {
+          const kept = clean.attachments.filter(
+            (u) => typeof u !== 'string' || u.length <= MAX_MEDIA_BLOB_BYTES
+          );
+          if (kept.length !== clean.attachments.length) clean.attachments = kept;
+        }
+        return clean;
+      };
       try {
         if (recentMessagesList.length > MAX_STORED_MESSAGES) {
           recentMessagesList = recentMessagesList.slice(-MAX_STORED_MESSAGES);
         }
-        const cleanRecent = recentMessagesList.map(stripDomReferences);
-        const cleanUnsent = unsentMessagesList.map(stripDomReferences);
+        const cleanRecent = recentMessagesList.map(trimForStorage);
+        const cleanUnsent = unsentMessagesList.map(trimForStorage);
         recentMessagesList = cleanRecent;
         unsentMessagesList = cleanUnsent;
         chrome.storage.local.set(
@@ -1159,6 +1241,70 @@
         },
         '*'
       );
+    } catch (_) {}
+  }
+
+  // Audio/video trong chat hay dùng src blob: mà content world fetch không được —
+  // nhờ MAIN world fetch rồi ghép data-URL vào record theo msgId.
+  const blobMediaRequested = new Set();
+  const blobMediaFetched = new Map();
+
+  function requestBlobMediaFetch(blobUrl, msgId, mediaKind) {
+    if (!blobUrl || !blobUrl.startsWith('blob:')) return '';
+    const cached = blobMediaFetched.get(blobUrl);
+    if (cached) return cached;
+    if (!blobMediaRequested.has(blobUrl)) {
+      blobMediaRequested.add(blobUrl);
+      try {
+        window.postMessage(
+          {
+            source: 'FB_UNSEND_EXTENSION_CONTENT',
+            type: 'FETCH_MEDIA_BLOB',
+            payload: { blobUrl, msgId: msgId || '', mediaKind: mediaKind || '' }
+          },
+          '*'
+        );
+      } catch (_) {}
+    }
+    return '';
+  }
+
+  function handleBlobMediaResult(payload) {
+    try {
+      const { blobUrl, msgId, dataUrl, error } = payload || {};
+      if (!blobUrl) return;
+      if (!dataUrl) {
+        dlog('BLOB-FETCH-MISS', '#e84118', 'MAIN fetch blob thất bại:', { blobUrl, error });
+        return;
+      }
+      blobMediaFetched.set(blobUrl, dataUrl);
+      if (blobMediaFetched.size > 60) {
+        const firstKey = blobMediaFetched.keys().next().value;
+        blobMediaFetched.delete(firstKey);
+      }
+      const canonical = resolveContentCanonicalId(String(msgId || ''));
+      const bare = extractBareStanzaId(canonical) || canonical;
+      const idCandidatesOf = (r) =>
+        [r.messageId, r.originalMessageId, r.revokeMessageId, r.fiberMsgId].filter(Boolean);
+      const matchRecord = (r) =>
+        idCandidatesOf(r).some((id) => {
+          if (id === canonical) return true;
+          const otherBare = extractBareStanzaId(id);
+          return Boolean(bare && otherBare && otherBare === bare);
+        });
+      let target = unsentMessagesList.find(matchRecord);
+      if (!target) {
+        target = recentMessagesList.find(matchRecord);
+      }
+      if (target && Array.isArray(target.attachments) && !target.attachments.includes(dataUrl)) {
+        target.attachments.push(dataUrl);
+        dlog('BLOB-FETCH-HIT', '#00b894', 'Đã ghép media blob vào record', {
+          messageId: target.messageId,
+          bytes: dataUrl.length
+        });
+        saveToStorage();
+        scheduleDomScan();
+      }
     } catch (_) {}
   }
 
@@ -1315,6 +1461,8 @@
       scheduleDomScan();
       setTimeout(scheduleDomScan, 500);
       setTimeout(scheduleDomScan, 1500);
+    } else if (type === 'FB_MEDIA_BLOB_RESULT') {
+      handleBlobMediaResult(payload);
     } else if (type === 'FB_MAIN_DEBUG_DUMP') {
       if (debugExportFallbackTimer) {
         clearTimeout(debugExportFallbackTimer);
@@ -1579,6 +1727,7 @@
       threadId: resolvedThreadId,
       text: cleanMergedText,
       attachments: combinedAttachments,
+      linkUrl: msg.linkUrl || existing?.linkUrl || '',
       personName: resolvedPerson,
       threadName: bestThread,
       senderName: resolvedSenderName,
@@ -1629,6 +1778,90 @@
       if (chrome?.runtime?.sendMessage) {
         chrome.runtime.sendMessage({ type: 'INCREMENT_UNREAD_BADGE' });
       }
+    } catch (_) {}
+  }
+
+  // Gửi record cho background để tải bytes media gốc (video/audio/ảnh CDN) về archive.
+  // Ảnh base64 đã nằm sẵn trong record nên không cần gửi lại (chuỗi rất dài).
+  // Báo cho background khi có tin gỡ MỚI (isNew) để tải bytes media + push Telegram tức thì.
+  // Tin text-only cũng báo (attachments rỗng) vì Telegram instant cần text.
+  // Key gọn để so sánh attachment (data-URL dài hàng trăm KB, không snapshot nguyên).
+  function attachmentKey(url) {
+    if (typeof url !== 'string') return '';
+    const canonical = canonicalAttachmentKey(url);
+    if (canonical.length <= 300) return canonical;
+    return canonical.length + ':' + canonical.slice(0, 24) + ':' + canonical.slice(-24);
+  }
+
+  function notifyArchiveCandidate(record, isNew, mediaOnly) {
+    if (!record || !isNew || !isExtensionContextValid() || !chrome?.runtime?.sendMessage) return [];
+    try {
+      // Không lọc theo độ dài: Telegram quyết định; record RAM giữ full bytes
+      const attachments = (record.attachments || []).slice(0, 8);
+      chrome.runtime.sendMessage({
+        type: 'ARCHIVE_RECORD',
+        record: {
+          messageId: record.messageId,
+          isSelf: Boolean(record.isSelf),
+          personName: record.personName,
+          threadName: record.threadName,
+          senderName: record.senderName,
+          text: (record.text || '').slice(0, 4000),
+          timestamp: record.timestamp,
+          unsentAt: record.unsentAt,
+          attachments,
+          _mediaOnly: Boolean(mediaOnly)
+          }
+      });
+      return attachments.map(attachmentKey);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  // Dọn record đã export và quá hạn. Chạy ở đây (không phải background) vì
+  // danh sách record sống trong content script; background xoá sẽ bị ghi đè lại.
+  const ARCHIVE_SETTINGS_KEY = 'fb_archive_settings_v1';
+  let archiveRetentionRunning = false;
+
+  function applyArchiveRetention(settings) {
+    if (archiveRetentionRunning || !settings?.retention) return;
+    const days = Number(settings.retention.maxAgeDays) || 0;
+    if (days <= 0) return;
+    const cutoff = Date.now() - days * 86400000;
+    const before = unsentMessagesList.length;
+    unsentMessagesList = unsentMessagesList.filter((record) => {
+      if (!record || !record.exportedAt) return true;
+      const ts = record.unsentAt || record.timestamp || 0;
+      return ts >= cutoff;
+    });
+    if (unsentMessagesList.length !== before) {
+      archiveRetentionRunning = true;
+      dlog('ARCHIVE-RETENTION', '#fdcb6e', `Xoá ${before - unsentMessagesList.length} tin đã export quá ${days} ngày`);
+      saveToStorage();
+      setTimeout(() => {
+        archiveRetentionRunning = false;
+      }, 1000);
+    }
+  }
+
+  function loadArchiveSettings() {
+    if (!isExtensionContextValid() || !chrome?.storage?.local) return;
+    try {
+      chrome.storage.local.get(ARCHIVE_SETTINGS_KEY, (res) => {
+        if (!isExtensionContextValid() || chrome.runtime?.lastError) return;
+        const settings = res?.[ARCHIVE_SETTINGS_KEY];
+        if (!settings) return;
+        if (settings.media) {
+          if (Number(settings.media.imageMaxDim) >= 256) {
+            cachedImageMaxDim = Math.min(4096, Number(settings.media.imageMaxDim));
+          }
+          if (Number(settings.media.imageQuality) > 0.1) {
+            cachedImageQuality = Math.min(1, Number(settings.media.imageQuality));
+          }
+        }
+        applyArchiveRetention(settings);
+      });
     } catch (_) {}
   }
 
@@ -1738,6 +1971,7 @@
         threadId: resolvedThreadId,
         text: finalMergedText,
         attachments: mergedAttachments,
+        linkUrl: newRecord.linkUrl || existingItem.linkUrl || '',
         personName: bestPerson,
         threadName: bestThread,
         senderName: resolvedSenderName,
@@ -1773,6 +2007,15 @@
       dlog('UNSENT-MERGED', '#00cec9', 'Cập nhật bản ghi gỡ đã có trong History:', merged);
       updateActiveToastIfPresent(merged);
       saveToStorage();
+      // Ảnh về sau (xóa nhanh khi ảnh chưa load): gửi follow-up chỉ-media qua Telegram.
+      if (existingItem._notifiedAttKeys) {
+        const prevKeys = new Set(existingItem._notifiedAttKeys);
+        const newOnes = mergedAttachments.filter((u) => !prevKeys.has(attachmentKey(u)));
+        if (newOnes.length > 0) {
+          notifyArchiveCandidate({ ...merged, attachments: newOnes }, true, true);
+        }
+        merged._notifiedAttKeys = mergedAttachments.map(attachmentKey);
+      }
       return { record: merged, isNew: false };
     }
 
@@ -1814,6 +2057,7 @@
     saveToStorage();
     showUnsentToast(finalRecord);
     notifyUnreadBadge();
+    finalRecord._notifiedAttKeys = notifyArchiveCandidate(finalRecord, true);
     return { record: finalRecord, isNew: true };
   }
 
@@ -1864,7 +2108,7 @@
       ...(unsentData.attachments || [])
     ]);
 
-    if (!originalText && originalAttachments.length === 0) {
+    if (!originalText && originalAttachments.length === 0 && !existing?.linkUrl) {
       dlog('UNSENT-EVENT-NO-TEXT-YET', '#fbc531', 'Sự kiện gỡ chưa tìm thấy nội dung theo ID, kích hoạt quét Fiber + DOM:', {
         messageId: unsentData.messageId,
         disappearedCount: recentlyDisappearedMessages.length
@@ -1918,6 +2162,7 @@
       isSelf,
       text: originalText,
       attachments: originalAttachments,
+      linkUrl: existing?.linkUrl || '',
       senderId: existing?.senderId || unsentData.senderId || '',
       threadId: existing?.threadId || unsentData.threadId || '',
       personName: bestPerson,
@@ -2333,7 +2578,7 @@
 
     if (imgEl.complete && imgEl.naturalWidth > 64 && imgEl.naturalHeight > 64) {
       try {
-        const maxDim = 360;
+        const maxDim = cachedImageMaxDim;
         let w = imgEl.naturalWidth;
         let h = imgEl.naturalHeight;
         if (w > maxDim || h > maxDim) {
@@ -2350,9 +2595,19 @@
         canvas.height = h;
         const ctx = canvas.getContext('2d');
         ctx.drawImage(imgEl, 0, 0, w, h);
-        const dataUrl = canvas.toDataURL('image/webp', 0.82);
+        let dataUrl = canvas.toDataURL('image/webp', cachedImageQuality);
+        if (dataUrl.length > MAX_CACHED_IMAGE_BYTES) {
+          const smaller = canvas.toDataURL('image/webp', 0.8);
+          if (smaller.length < dataUrl.length) dataUrl = smaller;
+        }
         if (dataUrl && dataUrl.startsWith('data:image/')) {
           cachedImageMap.set(rawSrc, dataUrl);
+          const signature = computeImageSignature(canvas);
+          if (signature) imageSignatureByUrl.set(dataUrl, signature);
+          dlog('IMAGE-CACHED', '#00cec9', `Lưu ảnh ${w}x${h} (${Math.round(dataUrl.length / 1024)}KB)`, {
+            sourceSize: `${imgEl.naturalWidth}x${imgEl.naturalHeight}`,
+            storedSize: `${w}x${h}`
+          });
           return dataUrl;
         }
       } catch (_) {}
@@ -2434,6 +2689,50 @@
     return '';
   }
 
+  function normalizeShareLink(href) {
+    if (!href || typeof href !== 'string') return '';
+    let raw = href.trim();
+    if (!raw || raw.startsWith('#') || raw.startsWith('javascript:')) return '';
+    try {
+      const u = new URL(raw, location.href);
+      const redirectTarget = u.searchParams.get('u');
+      if (redirectTarget && /(^|\.)facebook\.com$/i.test(u.hostname)) raw = redirectTarget;
+      const abs = new URL(raw, location.href).href;
+      return isFacebookShareLink(abs) ? abs : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function extractShareLinksFromRow(rowEl) {
+    const links = [];
+    if (!rowEl || !(rowEl instanceof HTMLElement)) return links;
+    rowEl.querySelectorAll('a[href]').forEach((anchorEl) => {
+      if (
+        anchorEl.closest(
+          '.fb-unsend-media-list, .fb-unsend-community-restored-list, .fb-unsend-inline-text'
+        )
+      ) {
+        return;
+      }
+      const link = normalizeShareLink(anchorEl.getAttribute('href'));
+      if (link && !links.includes(link)) links.push(link);
+    });
+    return links;
+  }
+
+  function buildShareLinkElement(url) {
+    const linkEl = document.createElement('a');
+    linkEl.className = 'fb-unsend-share-link';
+    linkEl.href = url;
+    linkEl.target = '_blank';
+    linkEl.rel = 'noopener noreferrer';
+    linkEl.textContent = formatShareLinkLabel(url);
+    linkEl.title = url;
+    linkEl.addEventListener('click', (e) => e.stopPropagation());
+    return linkEl;
+  }
+
   function analyzeChatRow(rowEl) {
     if (!rowEl || !(rowEl instanceof HTMLElement)) {
       return {
@@ -2452,7 +2751,9 @@
     const rowAvatarUrl = extractAvatarFromChatRow(rowEl, rowSenderName);
 
     const hasRestoredDomNodes = Array.from(
-      rowEl.querySelectorAll('.fb-unsend-inline-text, .fb-unsend-media-list')
+      rowEl.querySelectorAll(
+        '.fb-unsend-inline-text, .fb-unsend-share-link, .fb-unsend-media-list'
+      )
     ).some((el) => !el.closest('.fb-unsend-community-restored-list'));
     const currentFiberId = getRowMessageId(rowEl);
     const restoredMid = rowEl.dataset.fbUnsendRestoredMid || '';
@@ -2476,7 +2777,11 @@
         if (isMidChanged) {
           delete rowEl.dataset.fbUnsendMatchedId;
         }
-        rowEl.querySelectorAll('.fb-unsend-inline-text, .fb-unsend-media-list').forEach((n) => {
+        rowEl
+          .querySelectorAll(
+            '.fb-unsend-inline-text, .fb-unsend-share-link, .fb-unsend-media-list'
+          )
+          .forEach((n) => {
           if (!n.closest('.fb-unsend-community-restored-list')) {
             n.remove();
           }
@@ -2720,7 +3025,21 @@
         mediaEl.currentSrc ||
         mediaEl.src ||
         (sourceChild ? sourceChild.getAttribute('src') || '' : '');
-      if (!rawSrc || rawSrc.startsWith('data:image/svg')) return;
+      if (!rawSrc) return;
+      if (rawSrc.startsWith('data:image/svg')) return;
+
+      // audio/video dùng src blob: — nhờ MAIN world fetch; cached trả data-URL khi xong
+      if (mediaEl.tagName !== 'IMG' && rawSrc.startsWith('blob:')) {
+        const fetched = requestBlobMediaFetch(
+          rawSrc,
+          currentFiberId,
+          mediaEl.tagName === 'AUDIO' ? 'audio' : 'video'
+        );
+        if (fetched && !attachments.includes(fetched)) {
+          attachments.push(fetched);
+        }
+        return;
+      }
 
       if (mediaEl.tagName === 'IMG') {
         if (isAvatarOrDecorativeImage(mediaEl, rawSrc, rowSenderName)) {
@@ -2769,6 +3088,8 @@
       }
     }
 
+    const shareLinks = extractShareLinksFromRow(rowEl);
+
     return {
       isUnsentRow: false,
       alreadyRestored: false,
@@ -2777,6 +3098,7 @@
       unsentNoticeEl: null,
       text: texts.join('\n').trim(),
       attachments: sanitizeAttachmentsList(attachments),
+      shareLinks,
       rowSenderName,
       rowAvatarUrl,
       isSelf: detectRowIsSelf(rowEl, rowSenderName, unsupportedCardEl)
@@ -2954,7 +3276,7 @@
 
         const candidates = unsentMessagesList.filter((u) => {
           if (usedMessageIds.has(u.messageId)) return false;
-          if (!u.text && (!u.attachments || u.attachments.length === 0)) return false;
+          if (!u.text && (!u.attachments || u.attachments.length === 0) && !u.linkUrl) return false;
 
           if (u.unsentAt && u.unsentAt > maxRowFirstSeen + 3000) {
             return false;
@@ -3314,6 +3636,7 @@
           threadId: resolvedThreadId,
           text: analysis.text || safePrev?.text || '',
           attachments: cleanAttachments,
+          linkUrl: analysis.shareLinks?.[0] || safePrev?.linkUrl || '',
           personName,
           threadName: !isGenericSenderName(threadName) ? threadName : safePrev?.threadName || '',
           senderName: fullSenderName,
@@ -3362,6 +3685,9 @@
           safePrev &&
           record.attachments.length > 0 &&
           JSON.stringify(record.attachments) !== JSON.stringify(safePrev.attachments || []);
+        const linkUpgraded = Boolean(
+          safePrev && record.linkUrl && record.linkUrl !== (safePrev.linkUrl || '')
+        );
         const metaUpgraded = Boolean(
           safePrev &&
             ((record.personName && record.personName !== safePrev.personName) ||
@@ -3380,6 +3706,7 @@
           idUpgraded ||
           textUpgraded ||
           attachmentsUpgraded ||
+          linkUpgraded ||
           metaUpgraded ||
           storeNeedsEnrich
         ) {
@@ -3462,7 +3789,10 @@
           requireNameMatch = false,
           allowSameE2EEThreadFallback = true
         ) => {
-          if (!cand || (!cand.text && (!cand.attachments || cand.attachments.length === 0))) {
+          if (
+            !cand ||
+            (!cand.text && (!cand.attachments || cand.attachments.length === 0) && !cand.linkUrl)
+          ) {
             return false;
           }
           if (
@@ -3608,7 +3938,9 @@
 
         if (
           restored &&
-          (restored.text || (restored.attachments && restored.attachments.length > 0))
+          (restored.text ||
+            (restored.attachments && restored.attachments.length > 0) ||
+            restored.linkUrl)
         ) {
           dlog('RESTORE-HIT', '#00b894', `Khôi phục thành công dòng gỡ qua [${matchStrategy}]:`, {
             fiberId,
@@ -3622,7 +3954,7 @@
             isSelf: typeof restored.isSelf === 'boolean' ? restored.isSelf : isSelf,
             attachments: sanitizeAttachmentsList(restored.attachments)
           };
-          if (!cleanRestored.text && cleanRestored.attachments.length === 0) return;
+          if (!cleanRestored.text && cleanRestored.attachments.length === 0 && !cleanRestored.linkUrl) return;
 
           renderRestoredContentInDom(rowEl, noticeEl, cleanRestored);
 
@@ -4141,6 +4473,24 @@
     img.addEventListener('error', () => {
       img.remove();
     });
+    // Chống ảnh trùng: cùng một ảnh có thể vào record 2 lần (bắt từ mạng + quét DOM)
+    // ở 2 độ phân giải khác nhau nên chuỗi data URL khác nhau. So chữ ký ảnh khi đã load.
+    img.addEventListener('load', () => {
+      if (isToast) return;
+      const container = img.parentElement;
+      if (!container || !container.classList.contains('fb-unsend-media-list')) return;
+      const signature = renderImageSignature(img);
+      if (!signature) return;
+      const siblingImgs = Array.from(container.querySelectorAll('.fb-unsend-restored-img'));
+      for (const other of siblingImgs) {
+        if (other === img || !other.complete || !other.naturalWidth) continue;
+        if (isSimilarImageSignature(signature, renderImageSignature(other))) {
+          img.remove();
+          dlog('IMAGE-DEDUPE', '#fdcb6e', 'Bỏ 1 ảnh trùng trong cùng bong bóng khôi phục');
+          return;
+        }
+      }
+    });
     return img;
   }
 
@@ -4201,9 +4551,13 @@
   function renderRestoredContentInDom(rowEl, noticeEl, data) {
     if (!noticeEl) return;
     const cleanAttachments = sanitizeAttachmentsList(data.attachments);
+    const linkUrl = typeof data.linkUrl === 'string' ? data.linkUrl.trim() : '';
     const normalizedText = normalizeUnsupportedAttachmentText(data.text || '');
+    const isGenericMediaLabel = /^[🖼🎬]\s*\[(?:Ảnh|Video)\]$/u.test(normalizedText);
     const displayText =
-      normalizedText && !(isAttachmentFilenameText(normalizedText) && cleanAttachments.length > 0)
+      normalizedText &&
+      !(isAttachmentFilenameText(normalizedText) && cleanAttachments.length > 0) &&
+      !(linkUrl && isGenericMediaLabel)
         ? normalizedText
         : '';
 
@@ -4213,6 +4567,10 @@
         if (existingSpan && existingSpan.textContent !== displayText) {
           existingSpan.textContent = displayText;
         }
+      }
+      if (linkUrl && !noticeEl.querySelector('.fb-unsend-share-link')) {
+        noticeEl.appendChild(document.createTextNode(' '));
+        noticeEl.appendChild(buildShareLinkElement(linkUrl));
       }
       return;
     }
@@ -4227,17 +4585,24 @@
 
     const baseText = (noticeEl.textContent || '').trim().replace(/[:.\s]+$/, '');
 
-    if (displayText) {
+    if (displayText || linkUrl) {
       noticeEl.textContent = `${baseText}: `;
-      const contentSpan = document.createElement('span');
-      contentSpan.className = 'fb-unsend-inline-text';
-      contentSpan.textContent = displayText;
-      noticeEl.appendChild(contentSpan);
+      if (displayText) {
+        const contentSpan = document.createElement('span');
+        contentSpan.className = 'fb-unsend-inline-text';
+        contentSpan.textContent = displayText;
+        noticeEl.appendChild(contentSpan);
+        if (linkUrl) noticeEl.appendChild(document.createTextNode(' '));
+      }
+      if (linkUrl) {
+        noticeEl.appendChild(buildShareLinkElement(linkUrl));
+      }
     } else if (cleanAttachments.length > 0) {
       noticeEl.textContent = `${baseText}:`;
     }
 
-    if (cleanAttachments.length > 0) {
+    // Có link bài viết/reel thì hiện link thay cho ảnh thumbnail của card share
+    if (cleanAttachments.length > 0 && !linkUrl) {
       const mediaContainer = document.createElement('div');
       mediaContainer.className = 'fb-unsend-media-list';
       cleanAttachments.forEach((url) => {
@@ -4576,4 +4941,8 @@
 
   loadFromStorage();
   startDomObserver();
+  if (isExtensionContextValid()) {
+    loadArchiveSettings();
+    setInterval(loadArchiveSettings, 3600000);
+  }
 })();

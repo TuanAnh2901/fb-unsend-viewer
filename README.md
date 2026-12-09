@@ -8,7 +8,7 @@
 
   <p>
     <img src="https://img.shields.io/badge/Manifest-V3-2563eb?style=flat-square&logo=googlechrome&logoColor=white" alt="Manifest V3" />
-    <img src="https://img.shields.io/badge/Version-1.2.5-7c3aed?style=flat-square" alt="Version 1.2.5" />
+    <img src="https://img.shields.io/badge/Version-1.3.0-7c3aed?style=flat-square" alt="Version 1.3.0" />
     <img src="https://img.shields.io/badge/Privacy-100%25%20Local-10b981?style=flat-square" alt="100% Local Privacy" />
     <img src="https://img.shields.io/badge/License-Non--Commercial%20(by%20binhake)-ef4444?style=flat-square" alt="License Non-Commercial (by binhake)" />
   </p>
@@ -50,6 +50,11 @@
   - Thay thế dòng báo *"đã thu hồi một tin nhắn"* bằng khung nội dung gốc kèm nhãn `[ĐÃ GỠ]`.
   - Bám đúng vị trí tin nhắn ngay cả sau khi tải lại trang (F5) thông qua thuật toán neo ngữ cảnh (`anchorText`, `prevAnchorText`, `nextAnchorText`) và thời gian thực.
   - Hỗ trợ đầy đủ **Chat cá nhân (1-1)**, **Nhóm chat thường**, và **Đoạn chat cộng đồng (Community Chat)** trên Facebook.
+- **Lưu trữ & sao lưu tự động (mới ở 1.3.0)**:
+  - Đóng gói lịch sử tin bị gỡ thành tệp **ZIP** (kèm media), đặt tên theo mốc thời gian, có tuỳ chọn định dạng nội dung tin nhắn bên trong.
+  - **Upload tự động** tới 4 đích: **Telegram bot** (kèm chế độ *gửi ngay từng tin* khi phát hiện gỡ, không chờ gom ZIP), **GitHub repo**, **WebDAV** và **Google Drive**.
+  - Trang **Options** riêng để bật/tắt, nhập Bot token / Chat ID / token dịch vụ và bấm **Gửi file test** để kiểm tra cấu hình.
+- **Hỗ trợ thêm `messenger.com`** song song `facebook.com`, và nút **Copy all** trong Popup để chép nhanh danh sách đang lọc.
 - **Giao diện quản lý Popup hiện đại (Hỗ trợ Sáng / Tối tự động)**:
   - Tìm kiếm tức thì theo nội dung hoặc tên người gửi.
   - Lọc nhanh theo cuộc trò chuyện / nhóm chat, hoặc theo phân loại (*Tất cả*, *Người khác*, *Bạn gỡ*, *Có ảnh*).
@@ -64,7 +69,7 @@
 Bạn có thể cài đặt trên **Google Chrome**, **Microsoft Edge**, **Brave**, **Cốc Cốc**, hoặc bất kỳ trình duyệt nhân Chromium nào.
 
 #### Cách 1: Tải bản đóng gói sẵn (Khuyên dùng)
-1. Truy cập mục [**Releases**](../../releases) ở góc phải trang GitHub này và tải tệp `fb-unsend-viewer-v1.2.5.zip` mới nhất.
+1. Truy cập mục [**Releases**](../../releases) ở góc phải trang GitHub này và tải tệp `fb-unsend-viewer-v1.3.0.zip` mới nhất.
 2. Giải nén tệp `.zip` ra một thư mục cố định trên máy tính.
 3. Mở trình duyệt và truy cập đường dẫn quản lý tiện ích:
    - **Chrome**: `chrome://extensions/`
@@ -140,6 +145,11 @@ Dự án thuộc quyền sở hữu trí tuệ và bản quyền của **[binhak
   - Replaces the *"unsent a message"* placeholder directly inside the conversation with the original message content and an `[UNSENT]` badge.
   - Persists across page reloads (`F5`) using smart context-anchoring (`anchorText`, `prevAnchorText`, `nextAnchorText`) and timestamp matching.
   - Supports **1-on-1 Chats**, **Standard Group Chats**, and **Facebook Community Chats**.
+- **Archive & Auto Backup (new in 1.3.0)**:
+  - Packages unsent history into a timestamped **ZIP** (media included) with a configurable message format inside.
+  - **Auto upload** to four targets: **Telegram bot** (with an instant per-message mode), **GitHub repo**, **WebDAV**, and **Google Drive**.
+  - Dedicated **Options page** to toggle features, store Bot token / Chat ID / service tokens, and send a test file.
+- **`messenger.com` support** alongside `facebook.com`, plus a **Copy all** button in the popup for the current filtered list.
 - **Modern Popup Dashboard (Auto Light / Dark Mode)**:
   - Instant search by message content or sender name.
   - Filter by conversation/thread or category (*All*, *Others*, *Self*, *With Media*).
@@ -154,7 +164,7 @@ Dự án thuộc quyền sở hữu trí tuệ và bản quyền của **[binhak
 Compatible with **Google Chrome**, **Microsoft Edge**, **Brave**, **Opera**, and all Chromium-based browsers.
 
 #### Option 1: Download from Releases (Recommended)
-1. Go to the [**Releases**](../../releases) page and download the latest `fb-unsend-viewer-v1.2.5.zip`.
+1. Go to the [**Releases**](../../releases) page and download the latest `fb-unsend-viewer-v1.3.0.zip`.
 2. Extract the `.zip` archive to a permanent folder on your computer.
 3. Open your browser's extensions page:
    - **Chrome**: `chrome://extensions/`
