@@ -816,6 +816,16 @@ button {
   color: #ffffff;
 }
 
+.msg-share-link {
+  color: #0068ff;
+  text-decoration: underline;
+  word-break: break-all;
+}
+
+.msg-card.is-self .msg-share-link {
+  color: #ffffff;
+}
+
 .msg-media {
   display: flex;
   flex-wrap: wrap;

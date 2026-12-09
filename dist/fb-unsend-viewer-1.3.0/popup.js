@@ -136,17 +136,23 @@ function sanitizePopupRecord(item) {
   let changed = false;
   const rawAttachments = Array.isArray(item.attachments) ? item.attachments : [];
   let cleanAttachments = [];
+  const seenKeys = new Set();
   for (const rawUrl of rawAttachments) {
     if (!rawUrl || typeof rawUrl !== 'string') continue;
+    let candidate = rawUrl;
     if (isDashMpdXmlString(rawUrl)) {
       changed = true;
-      const extracted = extractDashMpdVideoUrl(rawUrl);
-      if (extracted && !cleanAttachments.includes(extracted)) {
-        cleanAttachments.push(extracted);
-      }
-    } else if (!cleanAttachments.includes(rawUrl)) {
-      cleanAttachments.push(rawUrl);
+      candidate = extractDashMpdVideoUrl(rawUrl);
     }
+    if (!candidate || typeof candidate !== 'string' || isDashMpdXmlString(candidate)) continue;
+    // Cùng ảnh CDN với query khác nhau → chỉ giữ bản đầu
+    const key = canonicalAttachmentKey(candidate);
+    if (seenKeys.has(key)) {
+      changed = true;
+      continue;
+    }
+    seenKeys.add(key);
+    cleanAttachments.push(candidate);
   }
 
   let cleanText = typeof item.text === 'string' ? item.text : '';
@@ -194,11 +200,14 @@ function sanitizePopupRecord(item) {
 function getRecordAttachments(item) {
   const raw = Array.isArray(item.attachments) ? item.attachments.filter(Boolean) : [];
   let out = [];
+  const seenKeys = new Set();
   for (const u of raw) {
     const clean = isDashMpdXmlString(u) ? extractDashMpdVideoUrl(u) : u;
-    if (clean && !isDashMpdXmlString(clean) && !out.includes(clean)) {
-      out.push(clean);
-    }
+    if (!clean || isDashMpdXmlString(clean)) continue;
+    const key = canonicalAttachmentKey(clean);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    out.push(clean);
   }
   if (
     item.text &&
@@ -206,7 +215,7 @@ function getRecordAttachments(item) {
     !out.some(u => getAttachmentMediaType(u) === 'video')
   ) {
     const fromText = extractDashMpdVideoUrl(item.text);
-    if (fromText && !out.includes(fromText)) {
+    if (fromText && !seenKeys.has(canonicalAttachmentKey(fromText))) {
       out.unshift(fromText);
     }
   }
@@ -328,6 +337,18 @@ function getAttachmentMediaType(url) {
     return 'video';
   }
   return 'image';
+}
+
+// Nhãn hiển thị cho link bài viết/video/reel được share qua Messenger
+function buildShareLinkAnchor(url) {
+  const linkEl = document.createElement('a');
+  linkEl.className = 'msg-share-link';
+  linkEl.href = url;
+  linkEl.target = '_blank';
+  linkEl.rel = 'noopener noreferrer';
+  linkEl.textContent = formatShareLinkLabel(url);
+  linkEl.title = url;
+  return linkEl;
 }
 
 function applyDownloadLink(linkEl, url) {
@@ -857,8 +878,16 @@ function buildMessageCard(item, ts) {
     bubbleEl.hidden = false;
   }
 
+  const shareLink = typeof item.linkUrl === 'string' ? item.linkUrl.trim() : '';
+  if (shareLink) {
+    const bubbleEl = card.querySelector('.msg-bubble');
+    if (displayText) bubbleEl.appendChild(document.createElement('br'));
+    bubbleEl.appendChild(buildShareLinkAnchor(shareLink));
+    bubbleEl.hidden = false;
+  }
+
   const downloadBtn = card.querySelector('[data-action="download"]');
-  if (attachments.length > 0) {
+  if (attachments.length > 0 && !shareLink) {
     applyDownloadLink(downloadBtn, attachments[0]);
     downloadBtn.hidden = false;
     const mediaEl = card.querySelector('.msg-media');
@@ -954,6 +983,7 @@ function computeUnsentRenderSignature() {
         isSelf,
         item.text,
         getRecordAttachments(item),
+        item.linkUrl || '',
         item.anchorAboveText,
         getRecordTime(item),
         av
@@ -1604,7 +1634,7 @@ function isNewerVersion(remoteVer, localVer) {
 }
 
 function renderUpdateState(updateInfo) {
-  let currentVer = '1.2.5';
+  let currentVer = '1.3.0';
   try {
     currentVer = chrome.runtime.getManifest().version || currentVer;
   } catch (_) {}
@@ -1646,7 +1676,7 @@ function checkUpdateFromPopup(manual = false) {
     const info = resp?.info;
     renderUpdateState(info);
     if (manual) {
-      let currentVer = '1.2.5';
+      let currentVer = '1.3.0';
       try {
         currentVer = chrome.runtime.getManifest().version || currentVer;
       } catch (_) {}
