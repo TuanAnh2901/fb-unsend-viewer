@@ -316,7 +316,7 @@
     if (Math.abs(parseFloat(aspectA) - parseFloat(aspectB)) > 0.02) return false;
     let diff = 0;
     for (let i = 0; i < bitsA.length; i++) {
-      if (bitsA[i] !== bitsB[i] && ++diff > 6) return false;
+      if (bitsA[i] !== bitsB[i] && ++diff > 10) return false;
     }
     return true;
   }
@@ -352,13 +352,110 @@
     );
   }
 
-  // Một tin ảnh có thể về qua nhiều đường với bytes khác nhau (DOM WebP đã
-  // cache, prefetch JPEG gốc, blob fetch) — chỉ giữ 1 bản data:image duy nhất.
-  function preferSingleDataImage(valid) {
-    const dataImages = valid.filter(isDataImageUrl);
-    if (dataImages.length <= 1) return valid;
-    const nonImages = valid.filter((u) => getAttachmentMediaType(u) !== 'image');
-    return [dataImages[0], ...nonImages];
+  // Chữ ký ảnh tính bất đồng bộ từ chính URL (data: hoặc CDN): cùng 1 ảnh
+  // bắt qua DOM/prefetch/CDN có bytes khác nhau nhưng chữ ký gần như trùng.
+  // Album nhiều ảnh khác nhau giữ nguyên, chỉ bỏ bản trùng của cùng 1 ảnh.
+  const pendingSignatureUrls = new Set();
+
+  function signatureForImageUrl(url) {
+    if (typeof url !== 'string' || !url) return null;
+    const known = imageSignatureByUrl.get(url);
+    if (known) return known;
+    if (pendingSignatureUrls.has(url)) return null;
+    pendingSignatureUrls.add(url);
+    try {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        try {
+          if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+            const signature = imageSignatureFrom(img, img.naturalWidth, img.naturalHeight);
+            if (signature) imageSignatureByUrl.set(url, signature);
+          }
+        } catch (_) {}
+        pendingSignatureUrls.delete(url);
+        scheduleSignatureResanitize();
+      };
+      img.onerror = () => {
+        pendingSignatureUrls.delete(url);
+      };
+      img.src = url;
+    } catch (_) {
+      pendingSignatureUrls.delete(url);
+    }
+    return null;
+  }
+
+  let signatureResanitizeTimer = null;
+  function scheduleSignatureResanitize() {
+    if (signatureResanitizeTimer) return;
+    signatureResanitizeTimer = setTimeout(() => {
+      signatureResanitizeTimer = null;
+      let changed = false;
+      const resanitizeList = (list) => {
+        if (!Array.isArray(list)) return;
+        for (const rec of list) {
+          if (!rec || !Array.isArray(rec.attachments) || rec.attachments.length < 2) continue;
+          const before = JSON.stringify(rec.attachments);
+          rec.attachments = sanitizeAttachmentsList(rec.attachments);
+          if (JSON.stringify(rec.attachments) !== before) changed = true;
+        }
+      };
+      resanitizeList(recentMessagesList);
+      resanitizeList(unsentMessagesList);
+      if (changed) {
+        saveToStorage();
+        scheduleDomScan();
+      }
+    }, 450);
+  }
+
+  function imageScore(url) {
+    if (typeof url !== 'string') return 0;
+    if (url.startsWith('data:image/')) return 3;
+    if (/^https?:\/\//i.test(url)) return 2;
+    return 1;
+  }
+
+  // Gộp các attachment theo nhóm "cùng 1 ảnh" bằng chữ ký với ngưỡng lỏng
+  // (<=10/64 bit khác nhau và tỉ lệ khung hình gần nhau) để 2 bản chụp khác
+  // độ phân giải/format của cùng 1 ảnh vẫn bị gộp, còn ảnh khác nhau trong
+  // album vẫn giữ riêng. Mỗi nhóm chỉ còn đúng 1 URL đại diện.
+  function dedupeImagesBySignature(valid) {
+    const groups = [];
+    for (let i = 0; i < valid.length; i++) {
+      const url = valid[i];
+      if (getAttachmentMediaType(url) !== 'image') continue;
+      const signature =
+        imageSignatureByUrl.get(url) || signatureForImageUrl(url) || '';
+      let matched = null;
+      if (signature) {
+        for (const group of groups) {
+          if (group.signature && isSimilarImageSignature(group.signature, signature)) {
+            matched = group;
+            break;
+          }
+        }
+      }
+      if (!matched) {
+        // Chưa có chữ ký (đang tính): chỉ gộp với chính nó — không gộp bừa.
+        if (signature) groups.push({ signature, urls: [url], firstIndex: i });
+        continue;
+      }
+      matched.urls.push(url);
+    }
+    if (groups.length === 0) return valid;
+    const drop = new Set();
+    for (const group of groups) {
+      if (group.urls.length <= 1) continue;
+      // Ưu tiên bản data: local (không hết hạn), rồi tới bản CDN đầu tiên.
+      const ranked = group.urls
+        .map((u) => ({ u, score: imageScore(u), index: valid.indexOf(u) }))
+        .sort((a, b) => b.score - a.score || a.index - b.index);
+      for (let k = 1; k < ranked.length; k++) drop.add(ranked[k].u);
+    }
+    if (drop.size === 0) return valid;
+    return valid.filter((u) => !drop.has(u));
   }
 
   function sanitizeAttachmentsList(attachments) {
@@ -397,14 +494,9 @@
       ? valid.filter((u) => !isDashStreamVideoUrl(u))
       : valid;
 
-    const dataImages = dedupedVideos.filter((u) => u.startsWith('data:image/'));
-    if (dataImages.length > 0) {
-      const nonImages = dedupedVideos.filter((u) => getAttachmentMediaType(u) !== 'image');
-      // Bytes local luôn thắng CDN cùng tin (CDN hết hạn theo thời gian) và
-      // 2 bản data-image từ 2 đường bắt khác nhau chỉ là 1 ảnh.
-      return [dataImages[0], ...nonImages.filter((u) => !isHttpImageUrl(u))];
-    }
-    return dedupedVideos;
+    // Gộp bản trùng của cùng 1 ảnh (khác đường bắt/format) theo chữ ký;
+    // album nhiều ảnh khác nhau không bị ảnh hưởng.
+    return dedupeImagesBySignature(dedupedVideos);
   }
 
   function isExtensionContextValid() {

@@ -131,17 +131,20 @@ function isDashStreamVideoUrl(url) {
   return typeof url === 'string' && /[?&]efg=eyJ2ZW5jb2RlX3RhZyI6ImRhc2hf/i.test(url);
 }
 
-// Media của 1 tin có thể chứa cả bản data-image local lẫn bản CDN cùng ảnh
-// (bắt qua DOM và qua network). Chỉ giữ 1 ảnh: ưu tiên bytes local, bỏ CDN.
+// Chỉ bỏ URL trùng đúng nghĩa của cùng 1 ảnh (canonical key trùng). Album
+// nhiều ảnh khác nhau giữ nguyên; việc gộp theo nội dung nằm ở content.js.
 function collapseDuplicateImages(attachments) {
   const list = Array.isArray(attachments) ? attachments : [];
-  const dataImages = list.filter(u => typeof u === 'string' && u.startsWith('data:image/'));
-  if (dataImages.length === 0) return list;
-  const others = list.filter(u =>
-    !(typeof u === 'string' && u.startsWith('data:image/')) &&
-    !(typeof u === 'string' && /^https?:\/\//i.test(u) && getAttachmentMediaType(u) === 'image')
-  );
-  return [dataImages[0], ...others];
+  const seen = new Set();
+  const out = [];
+  for (const u of list) {
+    if (typeof u !== 'string') continue;
+    const key = canonicalAttachmentKey(u);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(u);
+  }
+  return out;
 }
 
 function sanitizePopupRecord(item) {
