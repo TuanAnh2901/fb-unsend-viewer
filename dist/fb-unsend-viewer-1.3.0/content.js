@@ -262,6 +262,18 @@
     return typeof url === 'string' && /[?&]efg=eyJ2ZW5jb2RlX3RhZyI6ImRhc2hf/i.test(url);
   }
 
+  // Nhãn neo cho hàng media-only (ảnh/video/voice không có text): DOM row của
+  // chúng không tạo text để làm mốc "tin trước đó" cho dòng gỡ phía dưới.
+  function mediaAnchorLabelFromAttachments(attachments, text) {
+    const cleanText = String(text || '').trim();
+    if (cleanText && !/^\[?(Ảnh|Video|Tin nhắn thoại|Audio|File)/i.test(cleanText)) return cleanText;
+    const list = Array.isArray(attachments) ? attachments : [];
+    if (list.some((u) => getAttachmentMediaType(u) === 'audio')) return '🎤 [Tin nhắn thoại]';
+    if (list.some((u) => getAttachmentMediaType(u) === 'video')) return '🎬 [Video]';
+    if (list.some((u) => getAttachmentMediaType(u) === 'image')) return '🖼 [Ảnh]';
+    return cleanText;
+  }
+
   // Chữ ký ảnh (aspect + hash 8x8) để một tin nhắn không hiện 2 lần cùng một ảnh khi
   // ảnh được chụp lại ở 2 độ phân giải/URL khác nhau.
   const imageSignatureByUrl = new Map();
@@ -309,6 +321,25 @@
     return true;
   }
 
+  // canonicalAttachmentKey lives in dash-utils.js (shared) but isolated-world
+  // load order can miss it: fall back to a local copy so sanitize never throws.
+  function canonicalAttachmentKeyOf(url) {
+    if (typeof url !== 'string') return '';
+    const trimmed = url.trim();
+    if (typeof canonicalAttachmentKey === 'function') {
+      try {
+        return canonicalAttachmentKey(trimmed);
+      } catch (_) {}
+    }
+    if (!/^https?:\/\//i.test(trimmed)) return trimmed;
+    try {
+      const u = new URL(trimmed);
+      return u.pathname || trimmed;
+    } catch (_) {
+      return trimmed.split(/[?#]/)[0];
+    }
+  }
+
   function sanitizeAttachmentsList(attachments) {
     if (!Array.isArray(attachments)) return [];
     const valid = [];
@@ -332,7 +363,7 @@
         continue;
       }
       // Cùng 1 ảnh CDN có thể vào record 2 lần với query khác nhau → gộp theo path
-      const key = canonicalAttachmentKey(url);
+      const key = canonicalAttachmentKeyOf(url);
       if (!keptKeys.has(key)) {
         keptKeys.add(key);
         valid.push(url);
@@ -1769,7 +1800,29 @@
       });
     }
 
+    // Bytes media về sau (prefetch MAIN) phải vá vào cả bản gỡ đã tạo trước đó,
+    // không thì popup và khôi phục trong chat đều chỉ thấy nhãn [Ảnh].
+    if (combinedAttachments.length > 0) {
+      const aliasIds = new Set([bestId, msg.messageId, msgStanzaId].filter(Boolean));
+      for (const u of unsentMessagesList) {
+        if (!u) continue;
+        const matches =
+          aliasIds.has(u.messageId) ||
+          isSameAuthoritativeRecordId(bestId, u) ||
+          (u.originalMessageId && aliasIds.has(u.originalMessageId)) ||
+          (u.revokeMessageId && aliasIds.has(u.revokeMessageId));
+        if (!matches) continue;
+        const before = (u.attachments || []).length;
+        const mergedAtt = sanitizeAttachmentsList([...(u.attachments || []), ...combinedAttachments]);
+        if (mergedAtt.length > before) {
+          u.attachments = mergedAtt;
+          u.updatedAt = Date.now();
+        }
+      }
+    }
+
     saveToStorage();
+    scheduleDomScan();
   }
 
   function notifyUnreadBadge() {
@@ -1788,7 +1841,7 @@
   // Key gọn để so sánh attachment (data-URL dài hàng trăm KB, không snapshot nguyên).
   function attachmentKey(url) {
     if (typeof url !== 'string') return '';
-    const canonical = canonicalAttachmentKey(url);
+    const canonical = canonicalAttachmentKeyOf(url);
     if (canonical.length <= 300) return canonical;
     return canonical.length + ':' + canonical.slice(0, 24) + ':' + canonical.slice(-24);
   }
@@ -2107,6 +2160,7 @@
       ...(existing?.attachments || []),
       ...(unsentData.attachments || [])
     ]);
+    const anchorLabel = unsentData.anchorLabel || mediaAnchorLabelFromAttachments(originalAttachments, originalText);
 
     if (!originalText && originalAttachments.length === 0 && !existing?.linkUrl) {
       dlog('UNSENT-EVENT-NO-TEXT-YET', '#fbc531', 'Sự kiện gỡ chưa tìm thấy nội dung theo ID, kích hoạt quét Fiber + DOM:', {
@@ -2168,7 +2222,7 @@
       personName: bestPerson,
       threadName: bestThread,
       senderName: resolvedSenderName,
-      anchorAboveText: existing?.anchorAboveText || '',
+      anchorAboveText: existing?.anchorAboveText || anchorLabel || '',
       anchorAboveSender: existing?.anchorAboveSender || '',
       anchorAboveIsSelf:
         typeof existing?.anchorAboveIsSelf === 'boolean' ? existing.anchorAboveIsSelf : undefined,
@@ -3605,6 +3659,17 @@
             personName,
             isSelf: analysis.isSelf
           });
+        } else if (analysis.attachments && analysis.attachments.length > 0) {
+          // Hàng media-only (ảnh/video/voice): text rỗng nên trước đây không
+          // được dùng làm mỏ neo cho dòng gỡ ngay phía dưới -> mất vị trí.
+          const anchorLabel = mediaAnchorLabelFromAttachments(analysis.attachments, safePrev?.text || '');
+          if (anchorLabel) {
+            lastNormalRowInfoByContainer.set(container, {
+              text: anchorLabel,
+              personName,
+              isSelf: analysis.isSelf
+            });
+          }
         }
 
         const fullSenderName = formatSenderAndThreadName(
@@ -3700,6 +3765,12 @@
               (record.threadName && isGenericSenderName(existingById.threadName)) ||
               (record.anchorAboveText && !existingById.anchorAboveText))
         );
+        const mediaNeedsEnrich = Boolean(
+          record.attachments.length > 0 &&
+            (!existingById ||
+              !existingById.attachments ||
+              existingById.attachments.length === 0)
+        );
 
         if (
           !safePrev ||
@@ -3708,7 +3779,8 @@
           attachmentsUpgraded ||
           linkUpgraded ||
           metaUpgraded ||
-          storeNeedsEnrich
+          storeNeedsEnrich ||
+          mediaNeedsEnrich
         ) {
           handleCapturedMessage(record);
         }

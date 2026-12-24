@@ -918,13 +918,39 @@
     if (!messageId) return;
     // Chặn race: nếu blob media đang fetch dở, đợi fetch xong (tối đa 2s) rồi mới
     // phát sự kiện gỡ — để bản lưu đã kèm bytes thay vì chỉ nhãn.
-    const pendingPrefetch = pendingMediaPrefetchByMsgId.get(messageId);
+    // Id thu hồi E2EE thường khác id media gốc: dò cả stanza và alias theo id này.
+    const stanzaId = extractIdsFromE2EEMsgId(messageId).stanzaId;
+    const pendingPrefetch =
+      pendingMediaPrefetchByMsgId.get(messageId) ||
+      (stanzaId ? pendingMediaPrefetchByMsgId.get(stanzaId) : null) ||
+      pendingMediaPrefetchByMsgId.get(aliasIdMap.get(messageId) || '') ||
+      (stanzaId ? pendingMediaPrefetchByMsgId.get(aliasIdMap.get(stanzaId) || '') : null);
     const run = () => finalizeMessageUnsent(rawMessageId, extraInfo);
     if (pendingPrefetch) {
       Promise.race([pendingPrefetch, new Promise((r) => setTimeout(r, 2000))]).then(run, run);
     } else {
       run();
     }
+  }
+
+  function mediaAnchorLabelFromRecord(rec) {
+    if (!rec || typeof rec !== 'object') return '';
+    const atts = Array.isArray(rec.attachments) ? rec.attachments : [];
+    const kindOf = (u) => {
+      if (typeof u !== 'string') return 'image';
+      if (u.startsWith('data:audio/') || /(\.ogg|\.mp3|\.wav|\.m4a|\.aac|\.opus)(\?|#|$)/i.test(u) || /(audioclip|audio_clip|voice_clip|mime=audio)/i.test(u)) return 'audio';
+      if (u.startsWith('data:video/') || /(\.mp4|\.webm|\.mov|\.m4v|\.ogv)(\?|#|$)/i.test(u) || /(videoclip|video_clip|\/t42\.|mime=video)/i.test(u)) return 'video';
+      return 'image';
+    };
+    const isAudio = atts.some((u) => kindOf(u) === 'audio');
+    const isVideo = atts.some((u) => kindOf(u) === 'video');
+    const hasImage = atts.some((u) => kindOf(u) === 'image');
+    const text = String(rec.text || '').trim();
+    if (text && !/^\[?(Ảnh|Video|Tin nhắn thoại|Audio|File)/i.test(text)) return text;
+    if (isAudio) return '🎤 [Tin nhắn thoại]';
+    if (isVideo) return '🎬 [Video]';
+    if (hasImage) return '🖼 [Ảnh]';
+    return text;
   }
 
   function finalizeMessageUnsent(rawMessageId, extraInfo = {}) {
@@ -983,7 +1009,12 @@
         unsentAt: existing?.unsentAt || Date.now(),
         source: extraInfo.source || 'internal',
         isUnsent: true,
-        isSignalOnly: true
+        isSignalOnly: true,
+        // Kèm luôn bytes nếu MAIN đã kịp prefetch (promise chờ theo stanza/alt id).
+        text: existing?.text || '',
+        attachments: Array.isArray(existing?.attachments) ? existing.attachments : [],
+        linkUrl: existing?.linkUrl || '',
+        anchorLabel: mediaAnchorLabelFromRecord(existing)
       });
       return;
     }
@@ -2618,9 +2649,21 @@
       })
       .catch(() => {})
       .finally(() => {
-        pendingMediaPrefetchByMsgId.delete(fullId);
+        for (const [key, value] of pendingMediaPrefetchByMsgId) {
+          if (value === p) pendingMediaPrefetchByMsgId.delete(key);
+        }
       });
     pendingMediaPrefetchByMsgId.set(fullId, p);
+    // Id thu hồi E2EE thường khác id media (stanza khác): đăng ký cả stanza/alt
+    // để triggerMessageUnsent chờ đúng promise thay vì bỏ qua và phát gỡ rỗng.
+    const stanzaId = extractIdsFromE2EEMsgId(fullId).stanzaId;
+    if (stanzaId && stanzaId !== fullId) pendingMediaPrefetchByMsgId.set(stanzaId, p);
+    for (const alt of altIds) {
+      const cleanAlt = String(alt || '').trim();
+      if (cleanAlt && cleanAlt !== fullId) pendingMediaPrefetchByMsgId.set(cleanAlt, p);
+      const altStanza = extractIdsFromE2EEMsgId(cleanAlt).stanzaId;
+      if (altStanza && altStanza !== cleanAlt) pendingMediaPrefetchByMsgId.set(altStanza, p);
+    }
     return p;
   }
 
