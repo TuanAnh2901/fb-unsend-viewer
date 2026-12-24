@@ -131,6 +131,19 @@ function isDashStreamVideoUrl(url) {
   return typeof url === 'string' && /[?&]efg=eyJ2ZW5jb2RlX3RhZyI6ImRhc2hf/i.test(url);
 }
 
+// Media của 1 tin có thể chứa cả bản data-image local lẫn bản CDN cùng ảnh
+// (bắt qua DOM và qua network). Chỉ giữ 1 ảnh: ưu tiên bytes local, bỏ CDN.
+function collapseDuplicateImages(attachments) {
+  const list = Array.isArray(attachments) ? attachments : [];
+  const dataImages = list.filter(u => typeof u === 'string' && u.startsWith('data:image/'));
+  if (dataImages.length === 0) return list;
+  const others = list.filter(u =>
+    !(typeof u === 'string' && u.startsWith('data:image/')) &&
+    !(typeof u === 'string' && /^https?:\/\//i.test(u) && getAttachmentMediaType(u) === 'image')
+  );
+  return [dataImages[0], ...others];
+}
+
 function sanitizePopupRecord(item) {
   if (!item || typeof item !== 'object') return { item, changed: false };
   let changed = false;
@@ -183,6 +196,12 @@ function sanitizePopupRecord(item) {
     changed = true;
   }
 
+  const collapsed = collapseDuplicateImages(cleanAttachments);
+  if (collapsed.length !== cleanAttachments.length) {
+    cleanAttachments = collapsed;
+    changed = true;
+  }
+
   if (!changed) {
     return { item, changed: false };
   }
@@ -225,7 +244,7 @@ function getRecordAttachments(item) {
   if (hasProgressiveVideo) {
     out = out.filter(u => !isDashStreamVideoUrl(u));
   }
-  return out;
+  return collapseDuplicateImages(out);
 }
 
 function getRecordTime(item) {

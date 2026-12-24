@@ -340,6 +340,27 @@
     }
   }
 
+  function isDataImageUrl(url) {
+    return typeof url === 'string' && url.startsWith('data:image/');
+  }
+
+  function isHttpImageUrl(url) {
+    return (
+      typeof url === 'string' &&
+      /^https?:\/\//i.test(url) &&
+      getAttachmentMediaType(url) === 'image'
+    );
+  }
+
+  // Một tin ảnh có thể về qua nhiều đường với bytes khác nhau (DOM WebP đã
+  // cache, prefetch JPEG gốc, blob fetch) — chỉ giữ 1 bản data:image duy nhất.
+  function preferSingleDataImage(valid) {
+    const dataImages = valid.filter(isDataImageUrl);
+    if (dataImages.length <= 1) return valid;
+    const nonImages = valid.filter((u) => getAttachmentMediaType(u) !== 'image');
+    return [dataImages[0], ...nonImages];
+  }
+
   function sanitizeAttachmentsList(attachments) {
     if (!Array.isArray(attachments)) return [];
     const valid = [];
@@ -379,7 +400,9 @@
     const dataImages = dedupedVideos.filter((u) => u.startsWith('data:image/'));
     if (dataImages.length > 0) {
       const nonImages = dedupedVideos.filter((u) => getAttachmentMediaType(u) !== 'image');
-      return [...dataImages, ...nonImages];
+      // Bytes local luôn thắng CDN cùng tin (CDN hết hạn theo thời gian) và
+      // 2 bản data-image từ 2 đường bắt khác nhau chỉ là 1 ảnh.
+      return [dataImages[0], ...nonImages.filter((u) => !isHttpImageUrl(u))];
     }
     return dedupedVideos;
   }
@@ -1327,14 +1350,17 @@
       if (!target) {
         target = recentMessagesList.find(matchRecord);
       }
-      if (target && Array.isArray(target.attachments) && !target.attachments.includes(dataUrl)) {
-        target.attachments.push(dataUrl);
-        dlog('BLOB-FETCH-HIT', '#00b894', 'Đã ghép media blob vào record', {
-          messageId: target.messageId,
-          bytes: dataUrl.length
-        });
-        saveToStorage();
-        scheduleDomScan();
+      if (target && Array.isArray(target.attachments)) {
+        const merged = sanitizeAttachmentsList([...target.attachments, dataUrl]);
+        if (merged.length !== target.attachments.length || !target.attachments.includes(dataUrl)) {
+          target.attachments = merged;
+          dlog('BLOB-FETCH-HIT', '#00b894', 'Đã ghép media blob vào record', {
+            messageId: target.messageId,
+            bytes: dataUrl.length
+          });
+          saveToStorage();
+          scheduleDomScan();
+        }
       }
     } catch (_) {}
   }
